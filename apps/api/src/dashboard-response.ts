@@ -1,6 +1,7 @@
 import type { Response } from 'express';
 import {
   AgentEventsDataSchema,
+  AgentResultDataSchema,
   AgentRuntimesListDataSchema,
   OAuthClientRegistrationResultSchema,
   OAuthGrantSettingsViewSchema,
@@ -11,7 +12,7 @@ import type { z } from 'zod';
 /**
  * Operations whose answer reaches the browser only when it matches a strict schema: the inbound
  * OAuth settings view, the one-time OAuth client registration (which carries a client secret),
- * runtime discovery, and canonical agent events.
+ * runtime discovery, canonical agent events, and structured agent results.
  */
 const strictOperations: Record<string, { schema: z.ZodType; unexpected: string }> = {
   oauth_settings_get: { schema: OAuthGrantSettingsViewSchema, unexpected: 'OAuth session settings returned an unexpected answer, so nothing is shown. Reload to try again.' },
@@ -19,7 +20,8 @@ const strictOperations: Record<string, { schema: z.ZodType; unexpected: string }
   oauth_redirect_uris_update: { schema: OAuthGrantSettingsViewSchema, unexpected: 'OAuth session settings returned an unexpected answer, so nothing is shown. Reload to try again.' },
   oauth_client_register: { schema: OAuthClientRegistrationResultSchema, unexpected: 'The client registration returned an unexpected answer, so no credentials are shown. Try again.' },
   agent_runtimes_list: { schema: AgentRuntimesListDataSchema, unexpected: 'Agent runtimes returned an unexpected answer. Reload to try again.' },
-  agent_events: { schema: AgentEventsDataSchema, unexpected: 'Agent events returned an unexpected answer. Reload to try again.' }
+  agent_events: { schema: AgentEventsDataSchema, unexpected: 'Agent events returned an unexpected answer. Reload to try again.' },
+  agent_result: { schema: AgentResultDataSchema, unexpected: 'Agent result returned an unexpected answer. Reload to try again.' }
 };
 
 const statuses: Record<string, number> = {
@@ -172,7 +174,8 @@ function workspaceFinalizeProjection(data: Record<string, unknown>): Record<stri
   return pick(data, ['branch', 'commitSha', 'committed', 'pushed', 'filesChanged', 'summary', 'message', 'truncated']);
 }
 
-const agentKeys = ['agentId', 'workspaceId', 'parentAgentId', 'profileId', 'status', 'generation', 'createdAt', 'startedAt', 'terminalAt', 'expiresAt', 'terminalReason', 'outcomeUnknown', 'proxyOperations'] as const;const agentBudgetKeys = ['ttlSeconds', 'maxOutputBytes', 'maxInputTokens', 'maxOutputTokens', 'maxCostMicros'] as const;
+const agentKeys = ['agentId', 'workspaceId', 'parentAgentId', 'profileId', 'status', 'generation', 'createdAt', 'startedAt', 'terminalAt', 'expiresAt', 'terminalReason', 'outcomeUnknown', 'proxyOperations', 'runtime', 'resultAvailable'] as const;
+const agentBudgetKeys = ['ttlSeconds', 'maxOutputBytes', 'maxInputTokens', 'maxOutputTokens', 'maxCostMicros'] as const;
 const agentUsageKeys = ['inputTokens', 'outputTokens', 'costMicros', 'outputBytes', 'eventCount', 'toolTimeMs', 'wallTimeMs'] as const;
 /** One log event may be 65 KB on the runner; the browser gets a bounded slice. */
 const AGENT_LOG_CONTENT_LIMIT = 4_000;
@@ -280,6 +283,7 @@ export const DASHBOARD_RESPONSE_OPERATIONS = [
   'workspace_repo_status',
   'agent_list',
   'agent_status',
+  'agent_result',
   'agent_logs',
   'agent_events',
   'agent_runtimes_list',

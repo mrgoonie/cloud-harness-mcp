@@ -278,7 +278,9 @@ describe('RuntimeRegistry and Pi facades (#416)', () => {
       'apps/runner/src/agent-runtimes/runtime-credential-store.ts',
       'apps/runner/src/agent-runtimes/managed-cli-runner.ts',
       'apps/runner/src/agent-runtimes/account-store.ts',
-      'apps/runner/src/agent-runtimes/account-admission.ts'
+      'apps/runner/src/agent-runtimes/account-admission.ts',
+      'apps/dashboard/src/features/agent-runtimes/runtime-model.ts',
+      'apps/dashboard/src/features/agent-runtimes/agent-runtimes-page.tsx'
     ];
     const forbiddenLiteral = /['"`](?:claude|claude-code|codex|codex-cli|antigravity|antigravity-cli|agy)['"`]/i;
 

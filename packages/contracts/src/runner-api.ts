@@ -547,7 +547,9 @@ export const AgentLiveStatusDataSchema = z.object({
   run: AgentRunStatusSchema.optional(),
   continuedFrom: AgentIdSchema.nullable().optional(),
   // Present only for an agent on a runtime other than the default pi-coding engine.
-  runtime: AgentRuntimeKindSchema.optional()
+  runtime: AgentRuntimeKindSchema.optional(),
+  // Present only when AGENT_AUTONOMY_ENABLED is on, signalling clients can read `agent_result`.
+  resultAvailable: z.literal(true).optional()
 }).strict();
 
 export const AgentCompactedStatusDataSchema = z.object({
@@ -557,7 +559,8 @@ export const AgentCompactedStatusDataSchema = z.object({
   generation: z.number().int().positive(),
   compactedAt: instant,
   expiresAt: instant,
-  compacted: z.literal(true)
+  compacted: z.literal(true),
+  resultAvailable: z.literal(true).optional()
 }).strict();
 
 export const AgentStatusDataSchema = z.union([

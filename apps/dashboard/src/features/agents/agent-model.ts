@@ -33,8 +33,41 @@ export type Agent = {
   terminalReason?: string | null;
   outcomeUnknown?: boolean;
   proxyOperations?: string[];
+  runtime?: string;
+  resultAvailable?: boolean;
   budget?: AgentBudget;
   usage?: AgentUsage;
+};
+
+export type AgentOutcome = 'VERIFIED' | 'UNVERIFIED' | 'PARTIAL' | 'FAILED' | 'BLOCKED' | 'UNKNOWN_EFFECTS';
+export type AgentNextAction = 'WAIT' | 'NONE' | 'RECONCILE_EFFECTS' | 'RAISE_BUDGET' | 'CONTINUE' | 'INSPECT_LOGS';
+
+export type AgentEffectCounts = {
+  intent: number;
+  dispatched: number;
+  applied: number;
+  rejected: number;
+  unknown: number;
+};
+
+export type AgentResult = {
+  agentId: string;
+  workspaceId: string;
+  generation: number;
+  status: string;
+  ready: boolean;
+  outcome: AgentOutcome | null;
+  nextAction: AgentNextAction;
+  terminalReason: string | null;
+  terminalReasonCode: string | null;
+  outcomeUnknown: boolean;
+  startedAt: string | null;
+  terminalAt: string | null;
+  durationMs: number | null;
+  evidence: { effects: AgentEffectCounts; reads: number } | null;
+  runtime?: string;
+  continuedFrom?: string | null;
+  compacted?: true;
 };
 
 export type AgentLogEvent = { cursor?: string; timestamp?: number | string; type?: string; content?: string };

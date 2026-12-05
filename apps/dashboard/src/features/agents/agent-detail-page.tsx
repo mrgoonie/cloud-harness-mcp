@@ -16,7 +16,8 @@ import { AgentLogs } from './agent-logs';
 import { AgentMessageForm } from './agent-message-form';
 import { AgentCancelControl } from './agent-cancel-control';
 import { type Agent, agentTtl, isControllableAgent, isLiveAgent } from './agent-model';
-import { agentDetailQuery, type AgentDetailEnvelope } from './agent-queries';
+import { agentDetailQuery, agentResultQuery, type AgentDetailEnvelope } from './agent-queries';
+import { AgentResultPanel } from './agent-result-panel';
 import { AgentUsage } from './agent-usage';
 
 /**
@@ -37,22 +38,27 @@ export function AgentDetailPage({ agentId, workspaceId }: { agentId: string; wor
   });
   const agent = detail.data?.data;
   const live = isLiveAgent(agent?.status);
+  const resultEnabled = agent?.resultAvailable === true;
   const scope = workspaceId ?? agent?.workspaceId;
   // Started beside the detail read, as the classic page read both at once.
   const logs = useAgentLogTail(agentId, workspaceId, { poll: follow && live });
 
   const invalidate = useCallback(() => Promise.all([
     queryClient.invalidateQueries({ queryKey: agentDetailQuery(agentId, workspaceId).queryKey }),
-    queryClient.invalidateQueries({ queryKey: agentLogKey(agentId, workspaceId) })
-  ]), [agentId, queryClient, workspaceId]);
+    queryClient.invalidateQueries({ queryKey: agentLogKey(agentId, workspaceId) }),
+    ...(resultEnabled ? [queryClient.invalidateQueries({ queryKey: agentResultQuery(agentId, workspaceId).queryKey })] : [])
+  ]), [agentId, queryClient, resultEnabled, workspaceId]);
 
   // The agent just reached a terminal state while followed: read the log tail once more so
   // the last events are not left behind when the poll stops.
   const wasLive = useRef(live);
   useEffect(() => {
-    if (wasLive.current && !live && follow) void queryClient.invalidateQueries({ queryKey: agentLogKey(agentId, workspaceId) });
+    if (wasLive.current && !live && follow) {
+      void queryClient.invalidateQueries({ queryKey: agentLogKey(agentId, workspaceId) });
+      if (resultEnabled) void queryClient.invalidateQueries({ queryKey: agentResultQuery(agentId, workspaceId).queryKey });
+    }
     wasLive.current = live;
-  }, [agentId, follow, live, queryClient, workspaceId]);
+  }, [agentId, follow, live, queryClient, resultEnabled, workspaceId]);
 
   if (detail.error instanceof ApiError && detail.error.status === 404 && !agent) {
     return (
@@ -72,6 +78,7 @@ export function AgentDetailPage({ agentId, workspaceId }: { agentId: string; wor
         return (
           <div className="grid gap-(--stack-gap) animate-in fade-in-0 duration-(--motion-base)">
             <AgentOverview agent={current} />
+            <AgentResultPanel agentId={agentId} workspaceId={workspaceId} enabled={current.resultAvailable === true} live={live} follow={follow} />
             <AgentUsage agent={current} />
             <AgentLogs logs={logs} live={live} follow={follow} onFollowChange={setFollow} />
             <Section title="Messages" id="agent-messages" description={isControllableAgent(current.status) ? 'Send the running agent a steering message or queue a follow-up.' : undefined}>

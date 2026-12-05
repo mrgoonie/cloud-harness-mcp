@@ -2143,7 +2143,8 @@ export class AgentManager {
       outcomeUnknown: record.outcomeUnknown,
       ...this.sessionStatus(record),
       // Only a non-default engine is named, so the status of a coding-runtime agent is unchanged.
-      ...(record.runtime === 'pi-coding' ? {} : { runtime: record.runtime })
+      ...(record.runtime === 'pi-coding' ? {} : { runtime: record.runtime }),
+      ...(this.config.autonomyEnabled ? { resultAvailable: true as const } : {})
     };
   }
 
@@ -2215,7 +2216,8 @@ export class AgentManager {
       generation: record.generation,
       compactedAt: new Date(record.createdAt).toISOString(),
       expiresAt: new Date(record.expiresAt).toISOString(),
-      compacted: true as const
+      compacted: true as const,
+      ...(this.config.autonomyEnabled ? { resultAvailable: true as const } : {})
     };
   }
   private launchSpec(record: AgentRecord): AgentLaunchSpec {

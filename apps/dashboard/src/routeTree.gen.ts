@@ -34,6 +34,7 @@ import { Route as McpServersServerIdRouteImport } from './routes/mcp-servers.$se
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
 import { Route as SettingsAgentPoliciesRouteImport } from './routes/settings_.agent-policies'
+import { Route as SettingsAgentRuntimesRouteImport } from './routes/settings_.agent-runtimes'
 import { Route as WorkspacesIndexRouteImport } from './routes/workspaces.index'
 import { Route as ProjectsProjectIdAgentPoliciesRouteImport } from './routes/projects.$projectId_.agent-policies'
 import { Route as WorkspacesWorkspaceIdIndexRouteImport } from './routes/workspaces.$workspaceId.index'
@@ -164,6 +165,11 @@ const SettingsAgentPoliciesRoute = SettingsAgentPoliciesRouteImport.update({
   path: '/settings/agent-policies',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsAgentRuntimesRoute = SettingsAgentRuntimesRouteImport.update({
+  id: '/settings_/agent-runtimes',
+  path: '/settings/agent-runtimes',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const WorkspacesIndexRoute = WorkspacesIndexRouteImport.update({
   id: '/workspaces/',
   path: '/workspaces/',
@@ -209,6 +215,7 @@ export interface FileRoutesByFullPath {
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/settings/agent-policies': typeof SettingsAgentPoliciesRoute
+  '/settings/agent-runtimes': typeof SettingsAgentRuntimesRoute
   '/agents/': typeof AgentsIndexRoute
   '/integrations/': typeof IntegrationsIndexRoute
   '/knowledge/': typeof KnowledgeIndexRoute
@@ -240,6 +247,7 @@ export interface FileRoutesByTo {
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/settings/agent-policies': typeof SettingsAgentPoliciesRoute
+  '/settings/agent-runtimes': typeof SettingsAgentRuntimesRoute
   '/agents': typeof AgentsIndexRoute
   '/integrations': typeof IntegrationsIndexRoute
   '/knowledge': typeof KnowledgeIndexRoute
@@ -272,6 +280,7 @@ export interface FileRoutesById {
   '/mcp-servers/$serverId': typeof McpServersServerIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/settings_/agent-policies': typeof SettingsAgentPoliciesRoute
+  '/settings_/agent-runtimes': typeof SettingsAgentRuntimesRoute
   '/agents/': typeof AgentsIndexRoute
   '/integrations/': typeof IntegrationsIndexRoute
   '/knowledge/': typeof KnowledgeIndexRoute
@@ -305,6 +314,7 @@ export interface FileRouteTypes {
     | '/mcp-servers/$serverId'
     | '/projects/$projectId'
     | '/settings/agent-policies'
+    | '/settings/agent-runtimes'
     | '/agents/'
     | '/integrations/'
     | '/knowledge/'
@@ -336,6 +346,7 @@ export interface FileRouteTypes {
     | '/mcp-servers/$serverId'
     | '/projects/$projectId'
     | '/settings/agent-policies'
+    | '/settings/agent-runtimes'
     | '/agents'
     | '/integrations'
     | '/knowledge'
@@ -367,6 +378,7 @@ export interface FileRouteTypes {
     | '/mcp-servers/$serverId'
     | '/projects/$projectId'
     | '/settings_/agent-policies'
+    | '/settings_/agent-runtimes'
     | '/agents/'
     | '/integrations/'
     | '/knowledge/'
@@ -399,6 +411,7 @@ export interface RootRouteChildren {
   McpServersServerIdRoute: typeof McpServersServerIdRoute
   ProjectsProjectIdRoute: typeof ProjectsProjectIdRoute
   SettingsAgentPoliciesRoute: typeof SettingsAgentPoliciesRoute
+  SettingsAgentRuntimesRoute: typeof SettingsAgentRuntimesRoute
   AgentsIndexRoute: typeof AgentsIndexRoute
   IntegrationsIndexRoute: typeof IntegrationsIndexRoute
   KnowledgeIndexRoute: typeof KnowledgeIndexRoute
@@ -587,6 +600,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAgentPoliciesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings_/agent-runtimes': {
+      id: '/settings_/agent-runtimes'
+      path: '/settings/agent-runtimes'
+      fullPath: '/settings/agent-runtimes'
+      preLoaderRoute: typeof SettingsAgentRuntimesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/workspaces/': {
       id: '/workspaces/'
       path: '/workspaces'
@@ -639,6 +659,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpServersServerIdRoute: McpServersServerIdRoute,
   ProjectsProjectIdRoute: ProjectsProjectIdRoute,
   SettingsAgentPoliciesRoute: SettingsAgentPoliciesRoute,
+  SettingsAgentRuntimesRoute: SettingsAgentRuntimesRoute,
   AgentsIndexRoute: AgentsIndexRoute,
   IntegrationsIndexRoute: IntegrationsIndexRoute,
   KnowledgeIndexRoute: KnowledgeIndexRoute,

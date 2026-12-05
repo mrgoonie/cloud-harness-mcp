@@ -49,7 +49,7 @@ export type PageGroupId = (typeof PAGE_GROUPS)[number]['id'];
 export const PAGE_IDS = [
   'overview', 'workspaces', 'workspace', 'agents', 'agent', 'activity', 'approvals', 'packages', 'terminals', 'audit',
   'projects', 'project', 'project-agent-policies', 'secrets', 'models', 'skills', 'integrations', 'github', 'mcp-servers', 'mcp-server',
-  'knowledge', 'knowledge-entry', 'artifacts', 'api-keys', 'settings', 'agent-policies', 'changelog', 'profile'
+  'knowledge', 'knowledge-entry', 'artifacts', 'api-keys', 'settings', 'agent-policies', 'agent-runtimes', 'changelog', 'profile'
 ] as const;
 
 export type PageId = (typeof PAGE_IDS)[number];
@@ -212,6 +212,12 @@ export const DASHBOARD_PAGES: readonly DashboardPage[] = [
     help: 'The global execution policy coding agents run under: allowed actions, hard denies, mandatory approvals, scope, and budgets.',
     paletteHint: 'Execution policy for coding agents, with simulation and history',
     read: { path: '/agent-policies/global' }
+  },
+  {
+    id: 'agent-runtimes', path: '/settings/agent-runtimes', label: 'Agent runtimes', group: 'admin', title: 'Agent runtimes', icon: CpuIcon, nav: false, navParent: 'settings', palette: true,
+    help: 'Installed and available coding runtimes, version policies, network boundaries, trace coverage, and authentication capabilities.',
+    paletteHint: 'Coding runtimes, capabilities, version policies, and auth modes',
+    read: { path: '/agent-runtimes', query: { includeUnavailable: 'true' } }
   },
   {
     id: 'changelog', path: '/changelog', label: 'Changelog', group: 'admin', title: 'Changelog', icon: HistoryIcon, nav: true, palette: true,

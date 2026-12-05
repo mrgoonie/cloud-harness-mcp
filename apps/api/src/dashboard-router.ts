@@ -597,11 +597,25 @@ export function createDashboardRouter(config: ApiConfig, runner: DashboardRunner
     } catch (error) { next(error); }
   });
 
+  const agentResultQuery = z.object({
+    workspaceId: workspaceId.optional()
+  }).strict();
+
   router.get('/api/v1/agents/:agentId', async (request: DashboardRequest, response, next) => {
     await call(runner, request, response, next, 'agent_status', {
       agentId: agentId.parse(request.params.agentId),
       ...(typeof request.query.workspaceId === 'string' ? { workspaceId: workspaceId.parse(request.query.workspaceId) } : {})
     });
+  });
+
+  router.get('/api/v1/agents/:agentId/result', async (request: DashboardRequest, response, next) => {
+    try {
+      const parsed = agentResultQuery.parse(request.query);
+      await call(runner, request, response, next, 'agent_result', {
+        agentId: agentId.parse(request.params.agentId),
+        ...(parsed.workspaceId !== undefined ? { workspaceId: parsed.workspaceId } : {})
+      });
+    } catch (error) { next(error); }
   });
 
   router.get('/api/v1/agents/:agentId/logs', async (request: DashboardRequest, response, next) => {
