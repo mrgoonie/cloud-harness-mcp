@@ -3,9 +3,31 @@ import {
   AgentCommandReceiptSchema,
   AgentRuntimesListDataSchema,
   CODING_RUNTIME_ADAPTER_API_VERSION,
+  RuntimeCapabilitiesSchema,
   RuntimeDescriptorSchema,
   RuntimeIdSchema
 } from '../src/index.js';
+
+function sampleCapabilities(overrides: Record<string, unknown> = {}) {
+  return {
+    sessionPersisted: true,
+    sessionContinuable: true,
+    runResumable: false,
+    attemptRecoverable: false,
+    streamingEvents: true,
+    structuredJsonOutput: true,
+    steering: { support: 'supported' },
+    followUp: { support: 'supported' },
+    cancellation: { support: 'supported' },
+    nativeToolExecution: false,
+    permissionPresets: ['review-only', 'workspace-write', 'privileged-with-approval'],
+    requiresVendorEgress: false,
+    requiresNetworkNone: true,
+    supportsNetworkNone: true,
+    traceCoverage: 'full',
+    ...overrides
+  };
+}
 
 function sampleDescriptor(overrides: Record<string, unknown> = {}) {
   return {
@@ -15,22 +37,7 @@ function sampleDescriptor(overrides: Record<string, unknown> = {}) {
     category: 'builtin',
     adapterApiVersion: CODING_RUNTIME_ADAPTER_API_VERSION,
     defaultForWorkspace: true,
-    capabilities: {
-      sessionPersisted: true,
-      sessionContinuable: true,
-      runResumable: false,
-      attemptRecoverable: false,
-      streamingEvents: true,
-      structuredJsonOutput: true,
-      steering: { support: 'supported' },
-      followUp: { support: 'supported' },
-      cancellation: { support: 'supported' },
-      nativeToolExecution: false,
-      permissionPresets: ['review-only', 'workspace-write', 'privileged-with-approval'],
-      requiresVendorEgress: false,
-      supportsNetworkNone: true,
-      traceCoverage: 'full'
-    },
+    capabilities: sampleCapabilities(),
     authMethods: [
       {
         method: 'model_gateway',
@@ -70,8 +77,10 @@ describe('agent-runtimes-api contracts (#416)', () => {
     }
   });
 
-  it('validates strict runtime descriptors and list responses', () => {
-    const descriptor = RuntimeDescriptorSchema.parse(sampleDescriptor());
+  it('validates strict runtime descriptors, HTTPS documentationUrl, and list invariants', () => {
+    const descriptor = RuntimeDescriptorSchema.parse(
+      sampleDescriptor({ documentationUrl: 'https://docs.example.com/runtime' })
+    );
     expect(descriptor.capabilities.sessionContinuable).toBe(true);
     expect(descriptor.capabilities.runResumable).toBe(false);
 
@@ -80,6 +89,60 @@ describe('agent-runtimes-api contracts (#416)', () => {
       runtimes: [descriptor]
     });
     expect(list.runtimes).toHaveLength(1);
+
+    // Reject unsafe documentationUrl schemes.
+    expect(RuntimeDescriptorSchema.safeParse(sampleDescriptor({ documentationUrl: 'javascript:alert(1)' })).success).toBe(false);
+    expect(RuntimeDescriptorSchema.safeParse(sampleDescriptor({ documentationUrl: 'http://example.com/docs' })).success).toBe(false);
+    expect(RuntimeDescriptorSchema.safeParse(sampleDescriptor({ documentationUrl: 'file:///etc/passwd' })).success).toBe(false);
+
+    // Reject duplicate runtime IDs or missing defaultRuntimeId in non-empty list.
+    expect(AgentRuntimesListDataSchema.safeParse({
+      defaultRuntimeId: 'pi-coding',
+      runtimes: [descriptor, descriptor]
+    }).success).toBe(false);
+    expect(AgentRuntimesListDataSchema.safeParse({
+      defaultRuntimeId: 'missing-runtime',
+      runtimes: [descriptor]
+    }).success).toBe(false);
+  });
+
+  it('enforces cross-field capability consistency invariants', () => {
+    // Contradictory nativeToolExecution + full traceCoverage
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      nativeToolExecution: true,
+      traceCoverage: 'full'
+    })).success).toBe(false);
+
+    // Contradictory sessionContinuable / runResumable without sessionPersisted
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      sessionPersisted: false,
+      sessionContinuable: true
+    })).success).toBe(false);
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      sessionPersisted: false,
+      sessionContinuable: false,
+      runResumable: true
+    })).success).toBe(false);
+
+    // Duplicate permissionPresets
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      permissionPresets: ['review-only', 'review-only']
+    })).success).toBe(false);
+
+    // Contradictory network-none / vendor-egress combinations
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      requiresNetworkNone: true,
+      supportsNetworkNone: false
+    })).success).toBe(false);
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      requiresNetworkNone: true,
+      requiresVendorEgress: true
+    })).success).toBe(false);
+    expect(RuntimeCapabilitiesSchema.safeParse(sampleCapabilities({
+      requiresNetworkNone: false,
+      requiresVendorEgress: true,
+      supportsNetworkNone: true
+    })).success).toBe(false);
   });
 
   it('rejects unknown fields on RuntimeDescriptor and unsupported adapterApiVersion', () => {
@@ -88,19 +151,22 @@ describe('agent-runtimes-api contracts (#416)', () => {
     expect(RuntimeDescriptorSchema.safeParse(sampleDescriptor({ authMethods: [] })).success).toBe(false);
   });
 
-  it('validates canonical AgentCommandReceipt states strictly', () => {
+  it('validates canonical AgentCommandReceipt states strictly with attemptId and actorSource', () => {
     const receipt = AgentCommandReceiptSchema.parse({
       commandId: 'cmd_0123456789abcdef01234567',
       idempotencyKey: 'idem-key-0001',
       agentId: 'agent_0123456789abcdef01234567',
+      attemptId: 'att_0123456789abcdef01234567',
       generation: 1,
       kind: 'steer',
       state: 'ACKNOWLEDGED',
+      actorSource: 'mcp',
       reason: null,
       createdAt: '2026-12-04T12:00:00.000Z',
       updatedAt: '2026-12-04T12:00:01.000Z'
     });
     expect(receipt.state).toBe('ACKNOWLEDGED');
+    expect(receipt.actorSource).toBe('mcp');
 
     expect(AgentCommandReceiptSchema.safeParse({
       ...receipt,

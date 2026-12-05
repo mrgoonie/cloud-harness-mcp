@@ -66,7 +66,12 @@ export class RuntimeRegistry {
   require(runtimeId: string): CodingRuntimeAdapter {
     const parsed = RuntimeIdSchema.safeParse(runtimeId);
     if (!parsed.success) {
-      throw new HarnessError('INVALID_INPUT', `invalid runtime identifier: ${runtimeId}`, 400, false);
+      throw new HarnessError(
+        'INVALID_INPUT',
+        'invalid runtime identifier; expected lowercase kebab-case slug (2-64 chars)',
+        400,
+        false
+      );
     }
     const adapter = this.adapters.get(parsed.data);
     if (!adapter) {
@@ -83,6 +88,19 @@ export class RuntimeRegistry {
     return [...this.adapters.keys()];
   }
 
+  private validatedManifest(adapter: CodingRuntimeAdapter) {
+    const manifest = adapter.actionManifest();
+    if (manifest.runtimeId !== adapter.runtimeId) {
+      throw new HarnessError(
+        'INTERNAL_ERROR',
+        `runtime adapter ${adapter.runtimeId} returned mismatched action manifest id ${manifest.runtimeId}`,
+        500,
+        false
+      );
+    }
+    return manifest;
+  }
+
   async describe(runtimeId: string, context?: RuntimeProbeContext): Promise<RuntimeDescriptor> {
     const adapter = this.require(runtimeId);
     const descriptor = RuntimeDescriptorSchema.parse(await adapter.describe(context));
@@ -94,10 +112,30 @@ export class RuntimeRegistry {
         false
       );
     }
-    return descriptor;
+    const manifest = this.validatedManifest(adapter);
+    if (manifest.native.length > 0 && descriptor.capabilities.traceCoverage === 'full') {
+      throw new HarnessError(
+        'INTERNAL_ERROR',
+        `runtime adapter ${adapter.runtimeId} declares native actions but reported full trace coverage`,
+        500,
+        false
+      );
+    }
+    return RuntimeDescriptorSchema.parse({
+      ...descriptor,
+      defaultForWorkspace: descriptor.runtimeId === this.defaultId
+    });
   }
 
   async list(context?: RuntimeProbeContext): Promise<AgentRuntimesListData> {
+    if (this.adapters.size > 0 && !this.adapters.has(this.defaultId)) {
+      throw new HarnessError(
+        'INTERNAL_ERROR',
+        `default runtime "${this.defaultId}" is not registered on this runner`,
+        500,
+        false
+      );
+    }
     const runtimes: RuntimeDescriptor[] = [];
     for (const runtimeId of this.adapters.keys()) {
       runtimes.push(await this.describe(runtimeId, context));
@@ -110,13 +148,14 @@ export class RuntimeRegistry {
 
   checkActionConformance(runtimeId: string, requestedOperations: readonly string[]): RuntimeConformance {
     const adapter = this.require(runtimeId);
-    return conformRuntime(adapter.actionManifest(), requestedOperations);
+    return conformRuntime(this.validatedManifest(adapter), requestedOperations);
   }
 
   /**
-   * Fail-closed network policy check: a runtime that requires direct vendor egress cannot silently
-   * downgrade or bypass a `network-none` workspace, and a runtime that requires `network-none`
-   * isolation keeps that boundary explicit.
+   * Fail-closed network policy check:
+   * - A runtime that requires `network-none` (such as Pi) is refused on non-`network-none` workspaces.
+   * - A runtime that requires direct vendor egress or does not support `network-none` is refused on
+   *   `network-none` workspaces rather than silently weakening isolation.
    */
   async checkNetworkCompatibility(
     runtimeId: string,
@@ -124,7 +163,17 @@ export class RuntimeRegistry {
     context?: RuntimeProbeContext
   ): Promise<NetworkCompatibilityResult> {
     const descriptor = await this.describe(runtimeId, context);
-    if (workspaceNetworkProfile === 'network-none' && !descriptor.capabilities.supportsNetworkNone) {
+    if (descriptor.capabilities.requiresNetworkNone && workspaceNetworkProfile !== 'network-none') {
+      return {
+        allowed: false,
+        code: 'NETWORK_PROFILE_INCOMPATIBLE',
+        reason: `runtime "${descriptor.runtimeId}" requires a network-none workspace and cannot run under "${workspaceNetworkProfile}"`
+      };
+    }
+    if (
+      workspaceNetworkProfile === 'network-none' &&
+      (!descriptor.capabilities.supportsNetworkNone || descriptor.capabilities.requiresVendorEgress)
+    ) {
       return {
         allowed: false,
         code: 'NETWORK_PROFILE_INCOMPATIBLE',

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AgentAttemptIdSchema } from './agent-events-api.js';
+import { TraceCoverageSchema } from './agent-traces-api.js';
 import { AgentIdSchema, IdempotencyKeySchema } from './identifiers.js';
 
 /**
@@ -12,7 +14,7 @@ export const CODING_RUNTIME_ADAPTER_API_VERSION = 1 as const;
 const instant = z.iso.datetime({ offset: true });
 const semverLike = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/, 'invalid semantic version');
 
-/** Opaque, validated runtime identifier (e.g. `pi-coding`, `pi-durable`, `claude-code`, `codex-cli`, `antigravity-cli`). */
+/** Opaque, validated runtime identifier (lowercase kebab-case slug, 2-64 chars). */
 export const RuntimeIdSchema = z.string()
   .regex(/^[a-z][a-z0-9-]{1,63}$/, 'runtimeId must be a lowercase kebab-case slug (2-64 chars)');
 
@@ -37,7 +39,7 @@ export const RuntimePermissionPresetSchema = z.enum([
   'privileged-with-approval'
 ]);
 
-export const RuntimeTraceCoverageSchema = z.enum(['full', 'partial']);
+export const RuntimeTraceCoverageSchema = TraceCoverageSchema;
 
 export const RuntimeAuthMethodKindSchema = z.enum([
   'model_gateway',
@@ -80,6 +82,9 @@ export const RuntimeVersionPolicySchema = z.object({
  * - `sessionContinuable`: a new run can continue prior conversation context
  * - `runResumable`: an interrupted run can resume unfinished engine work
  * - `attemptRecoverable`: a crashed attempt can recover in place without replay risk
+ *
+ * Also enforces network-boundary and trace-coverage invariants so Pi's `network-none`
+ * isolation and managed CLIs' partial coverage cannot be contradicted.
  */
 export const RuntimeCapabilitiesSchema = z.object({
   sessionPersisted: z.boolean(),
@@ -94,9 +99,53 @@ export const RuntimeCapabilitiesSchema = z.object({
   nativeToolExecution: z.boolean(),
   permissionPresets: z.array(RuntimePermissionPresetSchema).max(RuntimePermissionPresetSchema.options.length),
   requiresVendorEgress: z.boolean(),
+  requiresNetworkNone: z.boolean(),
   supportsNetworkNone: z.boolean(),
   traceCoverage: RuntimeTraceCoverageSchema
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  if (new Set(value.permissionPresets).size !== value.permissionPresets.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['permissionPresets'],
+      message: 'permissionPresets must not contain duplicates'
+    });
+  }
+  if (value.nativeToolExecution && value.traceCoverage === 'full') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['traceCoverage'],
+      message: 'nativeToolExecution requires traceCoverage to be partial'
+    });
+  }
+  if (!value.sessionPersisted && (value.sessionContinuable || value.runResumable)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['sessionPersisted'],
+      message: 'sessionContinuable and runResumable require sessionPersisted to be true'
+    });
+  }
+  if (value.requiresNetworkNone && !value.supportsNetworkNone) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['requiresNetworkNone'],
+      message: 'requiresNetworkNone cannot be true when supportsNetworkNone is false'
+    });
+  }
+  if (value.requiresNetworkNone && value.requiresVendorEgress) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['requiresVendorEgress'],
+      message: 'requiresNetworkNone and requiresVendorEgress cannot both be true'
+    });
+  }
+  if (value.requiresVendorEgress && value.supportsNetworkNone) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['supportsNetworkNone'],
+      message: 'requiresVendorEgress cannot be true when supportsNetworkNone is true'
+    });
+  }
+});
 
 export const RuntimeHealthStatusSchema = z.enum([
   'ready',
@@ -126,19 +175,42 @@ export const RuntimeDescriptorSchema = z.object({
   authMethods: z.array(RuntimeAuthCapabilitySchema).min(1).max(16),
   versionPolicy: RuntimeVersionPolicySchema,
   health: RuntimeHealthProbeSchema,
-  documentationUrl: z.url().max(300).optional()
+  documentationUrl: z.url({ protocol: /^https$/ }).max(300).optional()
 }).strict();
 
 export const AgentRuntimesListDataSchema = z.object({
   defaultRuntimeId: RuntimeIdSchema,
   runtimes: z.array(RuntimeDescriptorSchema).max(64)
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  const seen = new Set<string>();
+  for (let index = 0; index < value.runtimes.length; index += 1) {
+    const id = value.runtimes[index]!.runtimeId;
+    if (seen.has(id)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['runtimes', index, 'runtimeId'],
+        message: `duplicate runtimeId "${id}"`
+      });
+    }
+    seen.add(id);
+  }
+  if (value.runtimes.length > 0 && !seen.has(value.defaultRuntimeId)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['defaultRuntimeId'],
+      message: 'defaultRuntimeId must match a registered runtime when runtimes is non-empty'
+    });
+  }
+});
 
 /**
  * Canonical command lifecycle receipt (#416).
  * `SENT` never implies the runtime actually applied the command.
+ * Raw principal identifiers stay runner-internal; browser/MCP receipts carry `actorSource`.
  */
 export const AgentCommandKindSchema = z.enum(['steer', 'followUp', 'cancel']);
+
+export const AgentCommandActorSourceSchema = z.enum(['mcp', 'dashboard', 'automation', 'system']);
 
 export const AgentCommandStateSchema = z.enum([
   'RESERVED',
@@ -155,9 +227,11 @@ export const AgentCommandReceiptSchema = z.object({
   commandId: AgentCommandIdSchema,
   idempotencyKey: IdempotencyKeySchema,
   agentId: AgentIdSchema,
+  attemptId: AgentAttemptIdSchema,
   generation: z.number().int().positive(),
   kind: AgentCommandKindSchema,
   state: AgentCommandStateSchema,
+  actorSource: AgentCommandActorSourceSchema,
   reason: z.string().min(1).max(500).nullable(),
   createdAt: instant,
   updatedAt: instant
@@ -179,6 +253,7 @@ export type RuntimeHealthProbe = z.infer<typeof RuntimeHealthProbeSchema>;
 export type RuntimeDescriptor = z.infer<typeof RuntimeDescriptorSchema>;
 export type AgentRuntimesListData = z.infer<typeof AgentRuntimesListDataSchema>;
 export type AgentCommandKind = z.infer<typeof AgentCommandKindSchema>;
+export type AgentCommandActorSource = z.infer<typeof AgentCommandActorSourceSchema>;
 export type AgentCommandState = z.infer<typeof AgentCommandStateSchema>;
 export type AgentCommandId = z.infer<typeof AgentCommandIdSchema>;
 export type AgentCommandReceipt = z.infer<typeof AgentCommandReceiptSchema>;

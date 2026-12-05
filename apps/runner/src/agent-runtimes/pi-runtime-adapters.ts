@@ -25,12 +25,15 @@ function checkExactPinnedVersion(installedVersion: string | null, pinnedVersion:
 /**
  * Capability-driven facade around the default `pi-coding` engine (`apps/runner/src/agent-runtime-adapter.ts`).
  * Preserves existing `agent_spawn` defaults, `network-none` isolation, and full proxy mediation.
+ * `sessionPersistenceEnabled` defaults to `false` to mirror `AGENT_SESSION_PERSISTENCE_ENABLED`.
  */
 export function createPiCodingRuntimeAdapter(options?: {
   version?: string;
+  sessionPersistenceEnabled?: boolean;
   legacyAdapter?: AgentRuntimeAdapter;
 }): CodingRuntimeAdapter {
   const version = options?.version ?? PINNED_PI_CODING_VERSION;
+  const sessionPersistenceEnabled = options?.sessionPersistenceEnabled ?? false;
   const legacyEngineAdapter = options?.legacyAdapter ?? piCodingAdapter;
   const manifest: RuntimeActionManifest = Object.freeze({
     ...PI_RUNTIME_MANIFEST,
@@ -62,8 +65,8 @@ export function createPiCodingRuntimeAdapter(options?: {
         adapterApiVersion: CODING_RUNTIME_ADAPTER_API_VERSION,
         defaultForWorkspace: true,
         capabilities: {
-          sessionPersisted: true,
-          sessionContinuable: true,
+          sessionPersisted: sessionPersistenceEnabled,
+          sessionContinuable: sessionPersistenceEnabled,
           runResumable: false,
           attemptRecoverable: false,
           streamingEvents: true,
@@ -74,6 +77,7 @@ export function createPiCodingRuntimeAdapter(options?: {
           nativeToolExecution: false,
           permissionPresets: ['review-only', 'workspace-write', 'privileged-with-approval'],
           requiresVendorEgress: false,
+          requiresNetworkNone: true,
           supportsNetworkNone: true,
           traceCoverage: 'full'
         },
@@ -155,6 +159,7 @@ export function createPiDurableRuntimeAdapter(options?: {
           nativeToolExecution: false,
           permissionPresets: ['review-only', 'workspace-write', 'privileged-with-approval'],
           requiresVendorEgress: false,
+          requiresNetworkNone: true,
           supportsNetworkNone: true,
           traceCoverage: 'full'
         },
