@@ -4,6 +4,7 @@ import {
   AccountConnectionPublicSchema,
   AccountPoolInputSchema,
   AgentModelProfileInputSchema,
+  ModelProfileAccountPoolBindingSchema,
   PROVIDER_FAILURE_CODES,
   QuotaObservationSchema
 } from '../src/index.js';
@@ -173,7 +174,7 @@ describe('runtime-accounts-api contracts (#717)', () => {
       })
     ).toThrow();
 
-    // Legacy model profile with credentialId and NO accountPoolId remains 100% valid
+    // Legacy model profile with credentialId remains 100% valid and unmodified
     const legacyProfile = AgentModelProfileInputSchema.parse({
       profileId: 'default-openai',
       displayName: 'OpenAI Default',
@@ -184,13 +185,37 @@ describe('runtime-accounts-api contracts (#717)', () => {
       limits: { maxInputTokens: 100_000, maxOutputTokens: 16_000, maxCostMicros: 5_000_000 },
       maxProxyOperations: ['files_read']
     });
-    expect(legacyProfile.accountPoolId).toBeUndefined();
+    expect(legacyProfile.profileId).toBe('default-openai');
 
-    // Model profile with optional accountPoolId also validates
-    const pooledProfile = AgentModelProfileInputSchema.parse({
-      ...legacyProfile,
-      accountPoolId: 'pool_0123456789abcdef'
+    // Separate pool-binding schema validates cleanly
+    const binding = ModelProfileAccountPoolBindingSchema.parse({
+      profileId: 'default-openai',
+      accountPoolId: 'pool_0123456789abcdef',
+      fallbackCredentialId: 'cred_0123456789abcdef01234567'
     });
-    expect(pooledProfile.accountPoolId).toBe('pool_0123456789abcdef');
+    expect(binding.accountPoolId).toBe('pool_0123456789abcdef');
+
+    // Duplicate arrays rejected up front on input schemas
+    expect(() =>
+      AccountConnectionInputSchema.parse({
+        label: 'Dup Projects',
+        provider: 'openai',
+        ownership: 'organization',
+        organizationId: 'org_acme',
+        allowedProjectIds: ['prj_alpha_001', 'prj_alpha_001'],
+        authMethod: 'api_key',
+        billingClass: 'api_billed',
+        credentialRef: 'rcred_0123456789abcdef'
+      })
+    ).toThrow();
+
+    expect(() =>
+      AccountPoolInputSchema.parse({
+        label: 'Dup Models',
+        ownership: 'personal',
+        allowedAccountIds: ['acct_111111111111'],
+        compatibility: { providers: ['openai'], models: ['gpt-5', 'gpt-5'] }
+      })
+    ).toThrow();
   });
 });

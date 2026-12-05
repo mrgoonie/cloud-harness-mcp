@@ -403,4 +403,153 @@ describe('RuntimeAccountStore & AccountAdmissionService (#717)', () => {
       now: new Date(t0.getTime() + 35_000)
     }).admitted).toBe(true);
   });
+
+  it('prevents personal existence/metadata oracles, omitted-scope bypasses, health-state downgrades, 400 message poisoning, org-in-personal pools, and non-admin quota poisoning', () => {
+    const { store, admission } = createFixture();
+    const alice: AccountActorContext = { principalId: 'user-alice', organizationMemberIds: ['org_acme'] };
+    const orgAdmin: AccountActorContext = { principalId: 'user-admin', organizationAdminIds: ['org_acme'] };
+    const t0 = new Date('2026-12-04T12:00:00.000Z');
+
+    const aliceSub = store.createAccount(alice, {
+      label: 'Alice Sub',
+      provider: 'google',
+      ownership: 'personal',
+      authMethod: 'cli_device_login',
+      billingClass: 'subscription',
+      credentialRef: 'rcred_alice_sub'
+    }, t0);
+    store.recordQuotaObservation(alice, {
+      accountId: aliceSub.accountId,
+      scope: 'account',
+      modelId: null,
+      windowType: '5h',
+      used: 5,
+      limit: 100,
+      remaining: 95,
+      resetAt: new Date(t0.getTime() + 3_600_000).toISOString(),
+      ttlSeconds: 300,
+      confidence: 'observed',
+      source: 'provider_header'
+    }, t0);
+
+    // 1. Foreign personal account preview MUST match nonexistent account preview (zero oracle for provider/billingClass/freshness/reason)
+    const probeExisting = admission.previewRoute({
+      actor: orgAdmin, hostingMode: 'self_hosted', provider: 'openai', accountId: aliceSub.accountId, now: t0
+    });
+    const probeMissing = admission.previewRoute({
+      actor: orgAdmin, hostingMode: 'self_hosted', provider: 'openai', accountId: 'acct_000000000000000000000000', now: t0
+    });
+    expect(probeExisting.admitted).toBe(false);
+    expect(probeExisting.denialReason).toBe(probeMissing.denialReason);
+    expect(probeExisting.candidates[0]).toEqual({
+      ...probeMissing.candidates[0]!,
+      accountId: aliceSub.accountId
+    });
+
+    // 2. Omitting projectId or workspaceId MUST NOT bypass allowedProjectIds / allowedWorkspaceIds
+    const scopedOrg = store.createAccount(orgAdmin, {
+      label: 'Scoped Org API',
+      provider: 'openai',
+      ownership: 'organization',
+      organizationId: 'org_acme',
+      allowedMemberPrincipalIds: ['user-alice'],
+      allowedProjectIds: ['prj_alpha_001'],
+      allowedWorkspaceIds: [WS_ALLOWED],
+      authMethod: 'api_key',
+      billingClass: 'api_billed',
+      credentialRef: 'rcred_scoped_org'
+    }, t0);
+
+    expect(admission.previewRoute({
+      actor: alice, hostingMode: 'self_hosted', provider: 'openai', accountId: scopedOrg.accountId, now: t0
+    }).admitted).toBe(false);
+    expect(admission.previewRoute({
+      actor: alice, hostingMode: 'self_hosted', provider: 'openai', accountId: scopedOrg.accountId,
+      projectId: 'prj_alpha_001', now: t0
+    }).admitted).toBe(false);
+    expect(admission.previewRoute({
+      actor: alice, hostingMode: 'self_hosted', provider: 'openai', accountId: scopedOrg.accountId,
+      projectId: 'prj_alpha_001', workspaceId: WS_ALLOWED, now: t0
+    }).admitted).toBe(true);
+
+    // 3. Personal pool MUST NOT wrap an organization account, and non-admin org member MUST NOT record org quota
+    expect(() => store.createPool(alice, {
+      label: 'Sneaky Personal Pool',
+      ownership: 'personal',
+      organizationId: null,
+      allowedAccountIds: [scopedOrg.accountId],
+      preferredAccountIds: [],
+      pinnedAccountId: null,
+      billingPolicy: { allowPaidFallback: true, allowCrossProviderFallback: true, allowSubscriptionRotation: false },
+      compatibility: { providers: ['openai'], dataResidency: 'any' }
+    }, t0)).toThrowError(HarnessError);
+
+    expect(() => store.recordQuotaObservation(alice, {
+      accountId: scopedOrg.accountId,
+      scope: 'account',
+      modelId: null,
+      windowType: 'weekly',
+      used: 100,
+      limit: 100,
+      remaining: 0,
+      resetAt: new Date(t0.getTime() + 7 * 86_400_000).toISOString(),
+      ttlSeconds: 3600,
+      confidence: 'authoritative',
+      source: 'provider_header'
+    }, t0)).toThrowError(HarnessError);
+
+    // Foreign personal account quota recording hides existence as 404 NOT_FOUND
+    try {
+      store.recordQuotaObservation(orgAdmin, {
+        accountId: aliceSub.accountId,
+        scope: 'account',
+        modelId: null,
+        windowType: '5h',
+        used: 1,
+        limit: 10,
+        remaining: 9,
+        resetAt: null,
+        ttlSeconds: 300,
+        confidence: 'observed',
+        source: 'provider_header'
+      }, t0);
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(HarnessError);
+      expect((error as HarnessError).code).toBe('NOT_FOUND');
+    }
+
+    // 4. 400 invalid_request_error mentioning "billing" or "revoked" MUST classify as REQUEST_INVALID and NOT poison health
+    const bad400a = admission.recordFailure(scopedOrg.accountId, {
+      httpStatus: 400, errorCode: 'invalid_request_error', message: 'field "billing_id" was revoked by schema'
+    }, t0);
+    expect(bad400a.code).toBe('REQUEST_INVALID');
+    expect(bad400a.affectsAccountHealth).toBe(false);
+    expect(store.getAccount(orgAdmin, scopedOrg.accountId).status).toBe('active');
+
+    // 5. Monotonic health state: delayed 429/503 MUST NOT downgrade disabled / auth_required / BILLING_EXHAUSTED into cooldown
+    store.updateAccountStatus(orgAdmin, scopedOrg.accountId, 'disabled', { now: t0 });
+    admission.recordFailure(scopedOrg.accountId, { httpStatus: 429, retryAfterMs: 5_000 }, t0);
+    expect(store.getAccount(orgAdmin, scopedOrg.accountId).status).toBe('disabled');
+    expect(admission.previewRoute({
+      actor: orgAdmin, hostingMode: 'self_hosted', provider: 'openai', accountId: scopedOrg.accountId,
+      projectId: 'prj_alpha_001', workspaceId: WS_ALLOWED, now: new Date(t0.getTime() + 60_000)
+    }).admitted).toBe(false);
+
+    // 6. QUOTA_EXHAUSTED with timed reset reports QUOTA_EXHAUSTED (not RATE_LIMITED) before reset and recovers after reset
+    store.updateAccountStatus(orgAdmin, scopedOrg.accountId, 'active', { cooldownUntil: null, now: t0 });
+    admission.recordFailure(scopedOrg.accountId, { errorCode: 'quota_exhausted', retryAfterMs: 60_000 }, t0);
+    const duringQuotaExhausted = admission.previewRoute({
+      actor: orgAdmin, hostingMode: 'self_hosted', provider: 'openai', accountId: scopedOrg.accountId,
+      projectId: 'prj_alpha_001', workspaceId: WS_ALLOWED, now: new Date(t0.getTime() + 10_000)
+    });
+    expect(duringQuotaExhausted.admitted).toBe(false);
+    expect(duringQuotaExhausted.denialCode).toBe('QUOTA_EXHAUSTED');
+
+    const afterQuotaReset = admission.previewRoute({
+      actor: orgAdmin, hostingMode: 'self_hosted', provider: 'openai', accountId: scopedOrg.accountId,
+      projectId: 'prj_alpha_001', workspaceId: WS_ALLOWED, now: new Date(t0.getTime() + 65_000)
+    });
+    expect(afterQuotaReset.admitted).toBe(true);
+  });
 });

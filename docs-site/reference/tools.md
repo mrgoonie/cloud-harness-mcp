@@ -1417,7 +1417,6 @@ Dry-run a profile create (action "create" with the model_profile_create fields) 
 | `profileId` | `string` | No | pattern: `^[A-Za-z0-9._-]+$`, length: 1–80 |
 | `displayName` | `string` | No | length: 1–100 |
 | `credentialId` | `string` | No | pattern: `^cred_[A-Za-z0-9_-]{20,80}$` |
-| `accountPoolId` | string \| null | No | — |
 | `model` | `string` | No | length: 1–100 |
 | `apiMode` | `"chat-completions"` \| `"responses"` | No | — |
 | `customUpstreamUrl` | `string` | No | format: `uri`, max length: 1024 |
@@ -1442,7 +1441,6 @@ Create an agent model profile on one of your stored credentials. Profiles create
 | `profileId` | `string` | **Yes** | pattern: `^[A-Za-z0-9._-]+$`, length: 1–80 |
 | `displayName` | `string` | **Yes** | length: 1–100 |
 | `credentialId` | `string` | **Yes** | pattern: `^cred_[A-Za-z0-9_-]{20,80}$` |
-| `accountPoolId` | string \| null | No | — |
 | `model` | `string` | **Yes** | length: 1–100 |
 | `apiMode` | `"chat-completions"` \| `"responses"` | **Yes** | — |
 | `customUpstreamUrl` | `string` | No | format: `uri`, max length: 1024 |
@@ -1465,7 +1463,6 @@ Create a new revision of one of your profiles, guarded by expectedGeneration (a 
 |---|---|---|---|
 | `displayName` | `string` | No | length: 1–100 |
 | `credentialId` | `string` | No | pattern: `^cred_[A-Za-z0-9_-]{20,80}$` |
-| `accountPoolId` | string \| null | No | — |
 | `model` | `string` | No | length: 1–100 |
 | `apiMode` | `"chat-completions"` \| `"responses"` | No | — |
 | `customUpstreamUrl` | `string` | No | format: `uri`, max length: 1024 |

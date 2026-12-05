@@ -88,70 +88,8 @@ export function classifyProviderFailure(signal: ProviderFailureSignal): Provider
     });
   }
 
-  if (code === 'revoked' || code === 'invalid_grant' || msg.includes('revoked')) {
-    return ProviderFailureClassificationSchema.parse({
-      code: 'REVOKED',
-      scope: 'account_health',
-      affectsAccountHealth: true,
-      retryable: false,
-      suggestedCooldownMs: null
-    });
-  }
-
-  if (status === 401 || code === 'auth_required' || code === 'invalid_api_key' || code === 'unauthorized') {
-    return ProviderFailureClassificationSchema.parse({
-      code: 'AUTH_REQUIRED',
-      scope: 'account_health',
-      affectsAccountHealth: true,
-      retryable: false,
-      suggestedCooldownMs: null
-    });
-  }
-
-  if (
-    status === 402 ||
-    code === 'billing_exhausted' ||
-    code === 'insufficient_balance' ||
-    code === 'billing_hard_limit_reached' ||
-    msg.includes('billing') ||
-    msg.includes('credit balance')
-  ) {
-    return ProviderFailureClassificationSchema.parse({
-      code: 'BILLING_EXHAUSTED',
-      scope: 'account_health',
-      affectsAccountHealth: true,
-      retryable: false,
-      suggestedCooldownMs: null
-    });
-  }
-
-  if (
-    code === 'quota_exhausted' ||
-    code === 'insufficient_quota' ||
-    code === 'weekly_limit_reached' ||
-    code === 'window_limit_reached' ||
-    msg.includes('quota exceeded') ||
-    msg.includes('usage limit')
-  ) {
-    return ProviderFailureClassificationSchema.parse({
-      code: 'QUOTA_EXHAUSTED',
-      scope: 'account_health',
-      affectsAccountHealth: true,
-      retryable: true,
-      suggestedCooldownMs: clampCooldown(signal.retryAfterMs, DEFAULT_QUOTA_COOLDOWN_MS)
-    });
-  }
-
-  if (status === 429 || code === 'rate_limited' || code === 'rate_limit_exceeded' || code === 'too_many_requests') {
-    return ProviderFailureClassificationSchema.parse({
-      code: 'RATE_LIMITED',
-      scope: 'account_health',
-      affectsAccountHealth: true,
-      retryable: true,
-      suggestedCooldownMs: clampCooldown(signal.retryAfterMs, DEFAULT_RATE_LIMIT_COOLDOWN_MS)
-    });
-  }
-
+  // Check explicit request-local errors BEFORE fuzzy message substring heuristics so a
+  // 400/422 invalid request echoing words like "billing" or "revoked" never poisons account health.
   if (
     code === 'model_unavailable' ||
     code === 'model_not_found' ||
@@ -179,6 +117,72 @@ export function classifyProviderFailure(signal: ProviderFailureSignal): Provider
       affectsAccountHealth: false,
       retryable: false,
       suggestedCooldownMs: null
+    });
+  }
+
+  if (
+    code === 'revoked' ||
+    code === 'invalid_grant' ||
+    ((status === 401 || status === 403 || status === undefined) && msg.includes('revoked'))
+  ) {
+    return ProviderFailureClassificationSchema.parse({
+      code: 'REVOKED',
+      scope: 'account_health',
+      affectsAccountHealth: true,
+      retryable: false,
+      suggestedCooldownMs: null
+    });
+  }
+
+  if (status === 401 || code === 'auth_required' || code === 'invalid_api_key' || code === 'unauthorized') {
+    return ProviderFailureClassificationSchema.parse({
+      code: 'AUTH_REQUIRED',
+      scope: 'account_health',
+      affectsAccountHealth: true,
+      retryable: false,
+      suggestedCooldownMs: null
+    });
+  }
+
+  if (
+    status === 402 ||
+    code === 'billing_exhausted' ||
+    code === 'insufficient_balance' ||
+    code === 'billing_hard_limit_reached' ||
+    ((status === 403 || status === 429 || status === undefined) && (msg.includes('billing') || msg.includes('credit balance')))
+  ) {
+    return ProviderFailureClassificationSchema.parse({
+      code: 'BILLING_EXHAUSTED',
+      scope: 'account_health',
+      affectsAccountHealth: true,
+      retryable: false,
+      suggestedCooldownMs: null
+    });
+  }
+
+  if (
+    code === 'quota_exhausted' ||
+    code === 'insufficient_quota' ||
+    code === 'weekly_limit_reached' ||
+    code === 'window_limit_reached' ||
+    ((status === 429 || status === 403 || status === undefined) && (msg.includes('quota exceeded') || msg.includes('usage limit')))
+  ) {
+    return ProviderFailureClassificationSchema.parse({
+      code: 'QUOTA_EXHAUSTED',
+      scope: 'account_health',
+      affectsAccountHealth: true,
+      retryable: true,
+      suggestedCooldownMs: clampCooldown(signal.retryAfterMs, DEFAULT_QUOTA_COOLDOWN_MS)
+    });
+  }
+
+  if (status === 429 || code === 'rate_limited' || code === 'rate_limit_exceeded' || code === 'too_many_requests') {
+    return ProviderFailureClassificationSchema.parse({
+      code: 'RATE_LIMITED',
+      scope: 'account_health',
+      affectsAccountHealth: true,
+      retryable: true,
+      suggestedCooldownMs: clampCooldown(signal.retryAfterMs, DEFAULT_RATE_LIMIT_COOLDOWN_MS)
     });
   }
 
@@ -299,9 +303,9 @@ function mapFailureCodeToStatus(code: ProviderFailureCode): number {
  * Strict admission pipeline order:
  * 1. `principal_grant` (personal isolation, org membership + explicit grant, project/workspace allowlist)
  * 2. `provider_hosting_auth` (hosting mode, subscription opt-in, no subscription pooling, no silent paid/cross-provider escalation)
- * 3. `compatibility` (runtimeId, model, apiMode, data residency)
+ * 3. `compatibility` (pool providers, runtimeId, model, apiMode, data residency)
  * 4. `budget` (explicit budgetRemainingMicros + fresh quota exhaustion check; unknown/stale never fabricates 0)
- * 5. `health_cooldown` (active status, unexpired cooldown)
+ * 5. `health_cooldown` (active status, timed quota exhaustion reset, unexpired cooldown)
  * 6. `pin` (strict pin is authoritative; fails closed if pinned account is ineligible)
  * 7. `preference` (ordered `preferredAccountIds`, then `allowedAccountIds` order)
  */
@@ -343,7 +347,6 @@ export class AccountAdmissionService {
       poolId = pool.poolId;
       candidateIds = [...pool.allowedAccountIds];
       preferredOrder = [...pool.preferredAccountIds];
-      // Caller pin overrides pool pin if both are specified, but caller pin MUST still be in pool allowlist.
       if (request.pinnedAccountId) {
         if (!pool.allowedAccountIds.includes(request.pinnedAccountId)) {
           return RoutePreviewResultSchema.parse({
@@ -392,7 +395,11 @@ export class AccountAdmissionService {
       const isPinned = effectivePinnedId === candidateId;
       const prefRank = prefIndex.has(candidateId) ? prefIndex.get(candidateId)! : null;
 
-      if (!record) {
+      // Redact missing accounts AND foreign personal accounts identically before touching
+      // metadata or quota observations so callers cannot probe another principal's personal accounts.
+      const isForeignPersonal =
+        record !== null && record.ownership === 'personal' && record.ownerPrincipalId !== request.actor.principalId;
+      if (!record || isForeignPersonal) {
         evaluated.push({
           record: null,
           orderIdx,
@@ -404,7 +411,34 @@ export class AccountAdmissionService {
             eligible: false,
             rejectionStep: 'principal_grant',
             rejectionCode: 'POLICY_DENIED',
-            rejectionReason: 'account does not exist',
+            rejectionReason: 'account is unavailable or not authorized',
+            quotaFreshness: 'unknown',
+            pinned: isPinned,
+            preferenceRank: prefRank
+          }
+        });
+        continue;
+      }
+
+      // Step 1: principal_grant (evaluated before loading quota observations; requires scope match)
+      const access = canActorAccessAccount(request.actor, record, {
+        projectId: request.projectId,
+        workspaceId: request.workspaceId,
+        requireScopeMatch: true
+      });
+      if (!access.allowed) {
+        evaluated.push({
+          record,
+          orderIdx,
+          decision: {
+            accountId: record.accountId,
+            provider: record.provider,
+            billingClass: record.billingClass,
+            ownership: record.ownership,
+            eligible: false,
+            rejectionStep: 'principal_grant',
+            rejectionCode: 'POLICY_DENIED',
+            rejectionReason: access.reason ?? 'principal not authorized for account',
             quotaFreshness: 'unknown',
             pinned: isPinned,
             preferenceRank: prefRank
@@ -440,16 +474,6 @@ export class AccountAdmissionService {
         });
       };
 
-      // Step 1: principal_grant
-      const access = canActorAccessAccount(request.actor, record, {
-        projectId: request.projectId,
-        workspaceId: request.workspaceId
-      });
-      if (!access.allowed) {
-        reject('principal_grant', 'POLICY_DENIED', access.reason ?? 'principal not authorized for account');
-        continue;
-      }
-
       // Step 2: provider_hosting_auth
       if (record.billingClass === 'subscription') {
         if (poolId !== null) {
@@ -466,12 +490,9 @@ export class AccountAdmissionService {
         }
       }
 
-      if (record.provider !== request.provider) {
-        const providerAllowedInPool = poolCompatibility?.providers.includes(record.provider) ?? false;
-        if (!allowCrossProviderFallback || (poolCompatibility && !providerAllowedInPool)) {
-          reject('provider_hosting_auth', 'POLICY_DENIED', 'cross-provider fallback is disabled by policy');
-          continue;
-        }
+      if (record.provider !== request.provider && !allowCrossProviderFallback) {
+        reject('provider_hosting_auth', 'POLICY_DENIED', 'cross-provider fallback is disabled by policy');
+        continue;
       }
 
       if (
@@ -484,12 +505,16 @@ export class AccountAdmissionService {
         continue;
       }
 
-      // Step 3: compatibility
+      // Step 3: compatibility (unconditionally enforce poolCompatibility.providers)
       if (request.runtimeId && record.runtimeId && record.runtimeId !== request.runtimeId) {
         reject('compatibility', 'POLICY_DENIED', `account is scoped to runtime "${record.runtimeId}"`);
         continue;
       }
       if (poolCompatibility) {
+        if (!poolCompatibility.providers.includes(record.provider)) {
+          reject('compatibility', 'POLICY_DENIED', `account provider "${record.provider}" is outside pool compatibility`);
+          continue;
+        }
         if (request.runtimeId && poolCompatibility.runtimeIds && poolCompatibility.runtimeIds.length > 0 && !poolCompatibility.runtimeIds.includes(request.runtimeId)) {
           reject('compatibility', 'POLICY_DENIED', 'requested runtime is outside pool compatibility');
           continue;
@@ -536,8 +561,15 @@ export class AccountAdmissionService {
         continue;
       }
       if (record.status === 'exhausted') {
-        reject('health_cooldown', 'QUOTA_EXHAUSTED', 'account is marked quota exhausted');
-        continue;
+        if (record.cooldownUntil === null) {
+          reject('health_cooldown', 'QUOTA_EXHAUSTED', 'account is exhausted and requires operator intervention');
+          continue;
+        }
+        const resetMs = Date.parse(record.cooldownUntil);
+        if (Number.isNaN(resetMs) || resetMs > nowMs) {
+          reject('health_cooldown', 'QUOTA_EXHAUSTED', 'account quota is exhausted until window reset');
+          continue;
+        }
       }
       if (record.status === 'cooldown') {
         const untilMs = record.cooldownUntil ? Date.parse(record.cooldownUntil) : Number.NaN;
@@ -694,7 +726,7 @@ export class AccountAdmissionService {
     } else if (classification.code === 'BILLING_EXHAUSTED') {
       this.store.applyHealthState(accountId, 'exhausted', null, now);
     } else if (classification.code === 'QUOTA_EXHAUSTED') {
-      this.store.applyHealthState(accountId, cooldownUntil ? 'cooldown' : 'exhausted', cooldownUntil, now);
+      this.store.applyHealthState(accountId, 'exhausted', cooldownUntil, now);
     } else if (classification.code === 'RATE_LIMITED' || classification.code === 'PROVIDER_UNAVAILABLE') {
       this.store.applyHealthState(accountId, 'cooldown', cooldownUntil, now);
     }

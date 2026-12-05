@@ -298,11 +298,15 @@ function rowToQuotaObservation(row: QuotaRow, nowMs: number): QuotaObservation {
 export function canActorAccessAccount(
   actor: AccountActorContext,
   account: InternalAccountRecord,
-  scope?: { projectId?: AccountProjectId | undefined; workspaceId?: WorkspaceId | undefined }
+  scope?: {
+    projectId?: AccountProjectId | undefined;
+    workspaceId?: WorkspaceId | undefined;
+    requireScopeMatch?: boolean | undefined;
+  }
 ): { allowed: boolean; reason: string | null } {
   if (account.ownership === 'personal') {
     if (account.ownerPrincipalId !== actor.principalId) {
-      return { allowed: false, reason: 'personal accounts are strictly isolated to their owning principal' };
+      return { allowed: false, reason: 'account is unavailable or not authorized' };
     }
   } else {
     if (!isOrgMemberOrAdmin(actor, account.organizationId)) {
@@ -315,11 +319,23 @@ export function canActorAccessAccount(
     }
   }
 
-  if (scope?.projectId && account.allowedProjectIds.length > 0 && !account.allowedProjectIds.includes(scope.projectId)) {
-    return { allowed: false, reason: 'account is not permitted for the requested project' };
+  if (account.allowedProjectIds.length > 0) {
+    if (scope?.projectId) {
+      if (!account.allowedProjectIds.includes(scope.projectId)) {
+        return { allowed: false, reason: 'account is not permitted for the requested project' };
+      }
+    } else if (scope?.requireScopeMatch) {
+      return { allowed: false, reason: 'account requires an explicit allowed projectId scope' };
+    }
   }
-  if (scope?.workspaceId && account.allowedWorkspaceIds.length > 0 && !account.allowedWorkspaceIds.includes(scope.workspaceId)) {
-    return { allowed: false, reason: 'account is not permitted for the requested workspace' };
+  if (account.allowedWorkspaceIds.length > 0) {
+    if (scope?.workspaceId) {
+      if (!account.allowedWorkspaceIds.includes(scope.workspaceId)) {
+        return { allowed: false, reason: 'account is not permitted for the requested workspace' };
+      }
+    } else if (scope?.requireScopeMatch) {
+      return { allowed: false, reason: 'account requires an explicit allowed workspaceId scope' };
+    }
   }
   return { allowed: true, reason: null };
 }
@@ -469,7 +485,11 @@ export class RuntimeAccountStore {
     });
   }
 
-  /** Internal health mutation triggered only by classified account-health failures. */
+  /**
+   * Internal health mutation triggered only by classified account-health failures.
+   * Enforces monotonic severity so a delayed transient cooldown (`429`/`503`) can never
+   * downgrade or re-admit a `revoked`, `disabled`, `auth_required`, or permanently `exhausted` account.
+   */
   applyHealthState(
     accountId: RuntimeAccountId,
     status: AccountStatus,
@@ -480,12 +500,39 @@ export class RuntimeAccountStore {
     if (!parsedId.success) return;
     runInTransaction(this.db, () => {
       const existing = this.getInternalAccountById(parsedId.data);
-      if (!existing || existing.status === 'revoked') return;
+      if (!existing) return;
+      if (existing.status === 'revoked' || existing.status === 'disabled') return;
+      if (existing.status === 'auth_required' && status !== 'revoked') return;
+
+      const nowMs = now.getTime();
+      const existingPermanentExhausted = existing.status === 'exhausted' && existing.cooldownUntil === null;
+      if (existingPermanentExhausted && status !== 'revoked' && status !== 'auth_required') return;
+
+      const existingTimedExhaustedActive =
+        existing.status === 'exhausted' &&
+        existing.cooldownUntil !== null &&
+        Date.parse(existing.cooldownUntil) > nowMs;
+      if (existingTimedExhaustedActive && status === 'cooldown') return;
+
+      let effectiveCooldownUntil = cooldownUntil;
+      if (
+        (status === 'cooldown' || status === 'exhausted') &&
+        existing.status === status &&
+        existing.cooldownUntil !== null &&
+        cooldownUntil !== null
+      ) {
+        const existingMs = Date.parse(existing.cooldownUntil);
+        const nextMs = Date.parse(cooldownUntil);
+        if (!Number.isNaN(existingMs) && !Number.isNaN(nextMs) && existingMs > nextMs) {
+          effectiveCooldownUntil = existing.cooldownUntil;
+        }
+      }
+
       this.db.prepare(`
         UPDATE runtime_accounts
         SET status = ?, cooldown_until = ?, updated_at = ?
         WHERE account_id = ?
-      `).run(status, cooldownUntil, now.toISOString(), existing.accountId);
+      `).run(status, effectiveCooldownUntil, now.toISOString(), existing.accountId);
     });
   }
 
@@ -503,6 +550,10 @@ export class RuntimeAccountStore {
         if (!account) {
           throw new HarnessError('NOT_FOUND', `account "${accountId}" not found`, 404, false);
         }
+        // Hide foreign personal accounts as 404 to prevent existence disclosure.
+        if (account.ownership === 'personal' && account.ownerPrincipalId !== actor.principalId) {
+          throw new HarnessError('NOT_FOUND', `account "${accountId}" not found`, 404, false);
+        }
         if (!canActorAccessAccount(actor, account).allowed) {
           throw new HarnessError('FORBIDDEN', `caller cannot include account "${accountId}" in a pool`, 403, false);
         }
@@ -515,15 +566,31 @@ export class RuntimeAccountStore {
             false
           );
         }
-        if (input.ownership === 'organization') {
-          if (account.ownership !== 'organization' || account.organizationId !== input.organizationId) {
+        // Reciprocal ownership isolation between personal and organization pools.
+        if (input.ownership === 'personal') {
+          if (account.ownership !== 'personal' || account.ownerPrincipalId !== actor.principalId) {
             throw new HarnessError(
               'FORBIDDEN',
-              'organization pools may only reference accounts owned by the same organization',
+              'personal pools may only reference personal accounts owned by the caller',
               403,
               false
             );
           }
+        } else if (account.ownership !== 'organization' || account.organizationId !== input.organizationId) {
+          throw new HarnessError(
+            'FORBIDDEN',
+            'organization pools may only reference accounts owned by the same organization',
+            403,
+            false
+          );
+        }
+        if (!input.compatibility.providers.includes(account.provider)) {
+          throw new HarnessError(
+            'INVALID_INPUT',
+            `account "${accountId}" provider "${account.provider}" is outside pool compatibility.providers`,
+            400,
+            false
+          );
         }
       }
 
@@ -587,10 +654,26 @@ export class RuntimeAccountStore {
     if (!account) {
       throw new HarnessError('NOT_FOUND', 'runtime account not found', 404, false);
     }
-    if (!canActorAccessAccount(actor, account).allowed) {
-      throw new HarnessError('FORBIDDEN', 'caller is not authorized to record quota for this account', 403, false);
+    if (!canActorManageAccount(actor, account)) {
+      if (account.ownership === 'personal') {
+        throw new HarnessError('NOT_FOUND', 'runtime account not found', 404, false);
+      }
+      throw new HarnessError('FORBIDDEN', 'only account owners or organization admins can record quota observations', 403, false);
     }
+    return this.insertQuotaObservation(input, now);
+  }
 
+  /** Trusted runner-internal telemetry ingestion (e.g., from provider response headers). */
+  recordSystemQuotaObservation(rawInput: QuotaObservationInput, now = new Date()): QuotaObservation {
+    const input = QuotaObservationInputSchema.parse(rawInput);
+    const account = this.getInternalAccountById(input.accountId);
+    if (!account) {
+      throw new HarnessError('NOT_FOUND', 'runtime account not found', 404, false);
+    }
+    return this.insertQuotaObservation(input, now);
+  }
+
+  private insertQuotaObservation(input: QuotaObservationInput, now: Date): QuotaObservation {
     const observationId = `qobs_${randomBytes(12).toString('hex')}`;
     const observedAt = now.toISOString();
     this.db.prepare(`

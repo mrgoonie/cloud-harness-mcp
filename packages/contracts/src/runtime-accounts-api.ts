@@ -171,6 +171,27 @@ export const AccountConnectionInputSchema = z.object({
       });
     }
   }
+  if (input.allowedMemberPrincipalIds && new Set(input.allowedMemberPrincipalIds).size !== input.allowedMemberPrincipalIds.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['allowedMemberPrincipalIds'],
+      message: 'allowedMemberPrincipalIds must not contain duplicates'
+    });
+  }
+  if (input.allowedProjectIds && new Set(input.allowedProjectIds).size !== input.allowedProjectIds.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['allowedProjectIds'],
+      message: 'allowedProjectIds must not contain duplicates'
+    });
+  }
+  if (input.allowedWorkspaceIds && new Set(input.allowedWorkspaceIds).size !== input.allowedWorkspaceIds.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['allowedWorkspaceIds'],
+      message: 'allowedWorkspaceIds must not contain duplicates'
+    });
+  }
 });
 export type AccountConnectionInput = z.infer<typeof AccountConnectionInputSchema>;
 
@@ -191,8 +212,29 @@ export const AccountPoolCompatibilitySchema = z.object({
   if (new Set(compat.providers).size !== compat.providers.length) {
     ctx.addIssue({ code: 'custom', path: ['providers'], message: 'providers must not contain duplicates' });
   }
+  if (compat.runtimeIds && new Set(compat.runtimeIds).size !== compat.runtimeIds.length) {
+    ctx.addIssue({ code: 'custom', path: ['runtimeIds'], message: 'runtimeIds must not contain duplicates' });
+  }
+  if (compat.models && new Set(compat.models).size !== compat.models.length) {
+    ctx.addIssue({ code: 'custom', path: ['models'], message: 'models must not contain duplicates' });
+  }
+  if (compat.apiModes && new Set(compat.apiModes).size !== compat.apiModes.length) {
+    ctx.addIssue({ code: 'custom', path: ['apiModes'], message: 'apiModes must not contain duplicates' });
+  }
 });
 export type AccountPoolCompatibility = z.infer<typeof AccountPoolCompatibilitySchema>;
+
+/**
+ * Planned binding linking a model profile to an opt-in account pool (kept separate from
+ * public MCP `model_profile_*` input schemas until gateway persistence and
+ * `model-profile-guard.ts` pool-change escalation land together).
+ */
+export const ModelProfileAccountPoolBindingSchema = z.object({
+  profileId: z.string().min(1).max(80).regex(/^[A-Za-z0-9._-]+$/u),
+  accountPoolId: RuntimeAccountPoolIdSchema.nullable(),
+  fallbackCredentialId: z.string().regex(/^cred_[A-Za-z0-9_-]{20,80}$/u).nullable().optional()
+}).strict();
+export type ModelProfileAccountPoolBinding = z.infer<typeof ModelProfileAccountPoolBindingSchema>;
 
 function refineAccountPool(
   pool: {
