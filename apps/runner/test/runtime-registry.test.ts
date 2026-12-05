@@ -268,10 +268,13 @@ describe('RuntimeRegistry and Pi facades (#416)', () => {
   it('CI conformance guard: shared control-plane core contains no hardcoded external CLI runtime-name literals', () => {
     const sharedCoreFiles = [
       'packages/contracts/src/agent-runtimes-api.ts',
+      'packages/contracts/src/managed-runtimes-api.ts',
       'apps/runner/src/agent-runtimes/index.ts',
       'apps/runner/src/agent-runtimes/ports.ts',
       'apps/runner/src/agent-runtimes/runtime-registry.ts',
-      'apps/runner/src/agent-runtimes/command-broker.ts'
+      'apps/runner/src/agent-runtimes/command-broker.ts',
+      'apps/runner/src/agent-runtimes/managed-runtime-installer.ts',
+      'apps/runner/src/agent-runtimes/runtime-credential-store.ts'
     ];
     const forbiddenLiteral = /['"`](?:claude|claude-code|codex|codex-cli|antigravity|antigravity-cli|agy)['"`]/i;
 
