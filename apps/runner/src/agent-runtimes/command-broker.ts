@@ -6,6 +6,7 @@ import {
   AgentIdSchema,
   HarnessError,
   IdempotencyKeySchema,
+  WorkspaceIdSchema,
   type AgentCommandActorSource,
   type AgentCommandId,
   type AgentCommandKind,
@@ -40,6 +41,7 @@ export function initializeCommandBrokerSchema(database: DatabaseSync): void {
   database.exec(`
     CREATE TABLE IF NOT EXISTS agent_command_receipts (
       owner_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL DEFAULT '',
       agent_id TEXT NOT NULL,
       generation INTEGER NOT NULL,
       idempotency_key TEXT NOT NULL,
@@ -57,11 +59,14 @@ export function initializeCommandBrokerSchema(database: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_agent_command_receipts_lookup
       ON agent_command_receipts (owner_id, agent_id, generation, created_at);
+    CREATE INDEX IF NOT EXISTS idx_agent_command_receipts_workspace
+      ON agent_command_receipts (owner_id, workspace_id);
   `);
 }
 
 type ReceiptRow = {
   owner_id: string;
+  workspace_id: string;
   agent_id: string;
   generation: number;
   idempotency_key: string;
@@ -95,6 +100,7 @@ function toPublicReceipt(row: ReceiptRow): AgentCommandReceipt {
 
 export type ReserveCommandInput = {
   ownerId: string;
+  workspaceId: string;
   agentId: string;
   generation: number;
   runtimeEpoch: number;
@@ -124,7 +130,8 @@ export type TransitionCommandInput = {
 
 /**
  * Unified, principal-scoped command broker enforcing idempotency, payload-hash conflict checks,
- * generation and runtime-epoch fencing, and legal state transitions across all agent runtimes.
+ * generation and runtime-epoch fencing, restart repair (`RESERVED -> UNKNOWN`), workspace cleanup,
+ * and legal state transitions across all agent runtimes.
  */
 export class AgentCommandBroker {
   constructor(private readonly database: DatabaseSync) {
@@ -132,6 +139,7 @@ export class AgentCommandBroker {
   }
 
   reserve(input: ReserveCommandInput): ReserveCommandResult {
+    const workspaceId = WorkspaceIdSchema.parse(input.workspaceId);
     const agentId = AgentIdSchema.parse(input.agentId);
     const idempotencyKey = IdempotencyKeySchema.parse(input.idempotencyKey);
     if (!Number.isInteger(input.generation) || input.generation < 1) {
@@ -159,12 +167,13 @@ export class AgentCommandBroker {
 
     this.database.prepare(`
       INSERT INTO agent_command_receipts (
-        owner_id, agent_id, generation, idempotency_key,
+        owner_id, workspace_id, agent_id, generation, idempotency_key,
         command_id, attempt_id, runtime_epoch, kind, state,
         actor_source, payload_hash, reason, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RESERVED', ?, ?, NULL, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RESERVED', ?, ?, NULL, ?, ?)
     `).run(
       input.ownerId,
+      workspaceId,
       agentId,
       input.generation,
       idempotencyKey,
@@ -240,6 +249,30 @@ export class AgentCommandBroker {
     return toPublicReceipt(updated);
   }
 
+  /**
+   * Startup repair hook: settles any `RESERVED` command receipts left behind by a prior runner epoch
+   * to `UNKNOWN` so they never remain permanently wedged after a runner restart.
+   */
+  markStaleReservedUnknown(currentRuntimeEpoch: number, now: number): number {
+    const result = this.database.prepare(`
+      UPDATE agent_command_receipts
+      SET state = 'UNKNOWN',
+          reason = 'runner restarted before command delivery completed',
+          updated_at = ?
+      WHERE state = 'RESERVED' AND runtime_epoch < ?
+    `).run(now, currentRuntimeEpoch);
+    return Number(result.changes);
+  }
+
+  /** Purges command receipts belonging to a closed/compacted workspace to bound SQLite growth. */
+  deleteForWorkspace(ownerId: string, workspaceId: string): number {
+    const result = this.database.prepare(`
+      DELETE FROM agent_command_receipts
+      WHERE owner_id = ? AND workspace_id = ?
+    `).run(ownerId, workspaceId);
+    return Number(result.changes);
+  }
+
   getReceipt(ownerId: string, agentId: string, generation: number, idempotencyKey: string): AgentCommandReceipt | null {
     const row = this.findRow(ownerId, agentId, generation, idempotencyKey);
     return row ? toPublicReceipt(row) : null;
@@ -248,7 +281,7 @@ export class AgentCommandBroker {
   listReceipts(ownerId: string, agentId: string, generation: number, limit = 100): AgentCommandReceipt[] {
     const boundedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
     const rows = this.database.prepare(`
-      SELECT owner_id, agent_id, generation, idempotency_key, command_id, attempt_id,
+      SELECT owner_id, workspace_id, agent_id, generation, idempotency_key, command_id, attempt_id,
              runtime_epoch, kind, state, actor_source, payload_hash, reason, created_at, updated_at
       FROM agent_command_receipts
       WHERE owner_id = ? AND agent_id = ? AND generation = ?
@@ -260,7 +293,7 @@ export class AgentCommandBroker {
 
   private findRow(ownerId: string, agentId: string, generation: number, idempotencyKey: string): ReceiptRow | undefined {
     return this.database.prepare(`
-      SELECT owner_id, agent_id, generation, idempotency_key, command_id, attempt_id,
+      SELECT owner_id, workspace_id, agent_id, generation, idempotency_key, command_id, attempt_id,
              runtime_epoch, kind, state, actor_source, payload_hash, reason, created_at, updated_at
       FROM agent_command_receipts
       WHERE owner_id = ? AND agent_id = ? AND generation = ? AND idempotency_key = ?

@@ -15,12 +15,14 @@ function createBroker(): AgentCommandBroker {
 }
 
 const AGENT_ID = 'agent_0123456789abcdef01234567';
+const WORKSPACE_ID = 'ws_0123456789abcdef01234567';
 
 describe('AgentCommandBroker (#416)', () => {
   it('walks RESERVED -> SENT -> ACKNOWLEDGED -> APPLIED and replays idempotently', () => {
     const broker = createBroker();
     const first = broker.reserve({
       ownerId: 'owner-a',
+      workspaceId: WORKSPACE_ID,
       agentId: AGENT_ID,
       generation: 1,
       runtimeEpoch: 3,
@@ -50,6 +52,7 @@ describe('AgentCommandBroker (#416)', () => {
     // Replaying the same key + payload returns the current state without resetting to RESERVED.
     const replay = broker.reserve({
       ownerId: 'owner-a',
+      workspaceId: WORKSPACE_ID,
       agentId: AGENT_ID,
       generation: 1,
       runtimeEpoch: 3,
@@ -103,6 +106,7 @@ describe('AgentCommandBroker (#416)', () => {
     const broker = createBroker();
     broker.reserve({
       ownerId: 'owner-a',
+      workspaceId: WORKSPACE_ID,
       agentId: AGENT_ID,
       generation: 1,
       runtimeEpoch: 5,
@@ -116,6 +120,7 @@ describe('AgentCommandBroker (#416)', () => {
     // Different payload with same idempotencyKey fails closed with CONFLICT.
     expect(() => broker.reserve({
       ownerId: 'owner-a',
+      workspaceId: WORKSPACE_ID,
       agentId: AGENT_ID,
       generation: 1,
       runtimeEpoch: 5,
@@ -168,5 +173,43 @@ describe('AgentCommandBroker (#416)', () => {
     expect(receipts).toHaveLength(1);
     // Public receipt never leaks raw ownerId.
     expect('ownerId' in (receipts[0] as Record<string, unknown>)).toBe(false);
+  });
+
+  it('repairs stale RESERVED receipts on runner restart and purges receipts on workspace cleanup', () => {
+    const broker = createBroker();
+    broker.reserve({
+      ownerId: 'owner-a',
+      workspaceId: WORKSPACE_ID,
+      agentId: AGENT_ID,
+      generation: 1,
+      runtimeEpoch: 2,
+      idempotencyKey: 'cmd-stale-001',
+      kind: 'steer',
+      actorSource: 'mcp',
+      payloadHash: 'hash-stale',
+      now: 1_700_000_000_000
+    });
+    broker.reserve({
+      ownerId: 'owner-a',
+      workspaceId: WORKSPACE_ID,
+      agentId: AGENT_ID,
+      generation: 1,
+      runtimeEpoch: 3,
+      idempotencyKey: 'cmd-current-001',
+      kind: 'followUp',
+      actorSource: 'mcp',
+      payloadHash: 'hash-current',
+      now: 1_700_000_001_000
+    });
+
+    const repaired = broker.markStaleReservedUnknown(3, 1_700_000_002_000);
+    expect(repaired).toBe(1);
+    expect(broker.getReceipt('owner-a', AGENT_ID, 1, 'cmd-stale-001')?.state).toBe('UNKNOWN');
+    expect(broker.getReceipt('owner-a', AGENT_ID, 1, 'cmd-current-001')?.state).toBe('RESERVED');
+
+    // Workspace cleanup deletes only the owning principal's workspace rows.
+    expect(broker.deleteForWorkspace('owner-b', WORKSPACE_ID)).toBe(0);
+    expect(broker.deleteForWorkspace('owner-a', WORKSPACE_ID)).toBe(2);
+    expect(broker.listReceipts('owner-a', AGENT_ID, 1)).toEqual([]);
   });
 });

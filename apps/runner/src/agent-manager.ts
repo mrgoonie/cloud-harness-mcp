@@ -3,6 +3,7 @@ import {
   AGENT_PROXY_REPLAY_CLASS,
   AgentIdSchema,
   AgentProxyOperationSchema,
+  AgentRuntimesListDataSchema,
   BROKERED_ONLY_PROXY_OPERATIONS,
   HarnessError,
   composeAgentBootstrapPrompt,
@@ -392,15 +393,21 @@ export class AgentManager {
     const includeUnavailable = options?.includeUnavailable ?? true;
     const filtered = raw.runtimes.filter((runtime) => {
       if (options?.category && runtime.category !== options.category) return false;
-      if (!includeUnavailable && (runtime.health.status === 'unavailable' || runtime.health.status === 'not_installed')) {
+      if (
+        !includeUnavailable &&
+        (runtime.health.status === 'unavailable' ||
+          runtime.health.status === 'not_installed' ||
+          runtime.health.status === 'incompatible_version')
+      ) {
         return false;
       }
       return true;
     });
-    return success('Agent runtimes listed', {
+    const validated = AgentRuntimesListDataSchema.parse({
       defaultRuntimeId: raw.defaultRuntimeId,
       runtimes: filtered
     });
+    return success('Agent runtimes listed', validated);
   }
 
   /** Exposes the runner's runtime registry so managed CLI adapters can register without core branching. */
@@ -441,6 +448,7 @@ export class AgentManager {
     this.accepting = false;
     this.stopping = false;
     this.epoch = this.repository.bumpEpoch(this.store.instanceId(), this.now());
+    this.commandBroker.markStaleReservedUnknown(this.epoch, this.now());
     // Sized before any admission, so the session budgets count the durable stores already on disk.
     await this.durableSessions.measure();
     // A store whose removal failed before a restart is retried by the reaper like any other.
@@ -542,6 +550,7 @@ export class AgentManager {
     // file removal leaves them in place for the retried close.
     await this.durableSessions.deleteLineages(this.repository.durableLineageRoots(ownerId, workspaceId));
     this.repository.deleteWorkspaceSessions(ownerId, workspaceId);
+    this.commandBroker.deleteForWorkspace(ownerId, workspaceId);
   }
 
   private async cancelWorkspaceAgents(ownerId: string, workspaceId: string, reason: string, generation?: number): Promise<void> {
@@ -1108,8 +1117,9 @@ export class AgentManager {
     });
     if (reserved.replayed) return success('Agent message replayed', messageData(reserved.message, true));
     this.commandBroker.reserve({
-      ownerId, agentId: record.id, generation: record.generation,
+      ownerId, workspaceId, agentId: record.id, generation: record.generation,
       runtimeEpoch: this.epoch, idempotencyKey, kind: mode,
+      // Runner public operations do not yet carry a separate transport actor tag; keep attributed as 'mcp' until BFF provenance is plumbed.
       actorSource: 'mcp', payloadHash, now: this.now()
     });
     const transitionBroker = (nextState: 'SENT' | 'REJECTED' | 'UNKNOWN', reason?: string) => {
@@ -1162,7 +1172,7 @@ export class AgentManager {
         idempotencyKey, expectedState: 'RESERVED', state: 'UNKNOWN', now: this.now(),
         error: reason
       }) ?? delivered;
-      transitionBroker('UNKNOWN', reason);
+      transitionBroker('UNKNOWN', 'agent runtime message delivery failed');
     }).finally(() => {
       runtime.pendingMessages -= 1;
       runtime.pendingMessageBytes -= messageBytes;

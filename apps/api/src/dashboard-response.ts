@@ -44,6 +44,7 @@ const messages: Record<string, string> = {
   AUTHENTICATION_FAILED: 'Your dashboard session ended.',
   FORBIDDEN: 'Workspace not found or no longer available.',
   INVALID_INPUT: 'The request could not be processed.',
+  NOT_SUPPORTED: 'This feature is not enabled or not supported on this instance.',
   NOT_FOUND: 'Workspace not found or no longer available.',
   CONFLICT: 'This item changed after you opened it.',
   STALE_GENERATION: 'This item changed after you opened it.',
@@ -57,6 +58,11 @@ const messages: Record<string, string> = {
   GITHUB_USER_AUTHORIZATION_REQUIRED: 'Your GitHub user authorization is required. Reconnect it in Integrations → GitHub → GitHub user.',
   INTERNAL_ERROR: 'The workspace service could not complete the request.'
 };
+
+/** Maps a runner error code to the shared sanitized browser-facing error string. */
+export function sanitizedDashboardErrorMessage(code: string | undefined): string {
+  return (code && messages[code]) || messages.INTERNAL_ERROR!;
+}
 
 function cleanWorkspace(value: unknown): Record<string, unknown> {
   const item = value && typeof value === 'object' ? value as Record<string, unknown> : {};

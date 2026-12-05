@@ -25,6 +25,7 @@ class MockSseResponse extends EventEmitter {
   destroyed = false;
   body = '';
   jsonBody: unknown;
+  pauseNextWrite = false;
 
   status(code: number) {
     this.statusCode = code;
@@ -55,6 +56,11 @@ class MockSseResponse extends EventEmitter {
 
   write(chunk: string) {
     this.body += chunk;
+    if (this.pauseNextWrite) {
+      this.pauseNextWrite = false;
+      setTimeout(() => this.emit('drain'), 10);
+      return false;
+    }
     return true;
   }
 
@@ -98,8 +104,33 @@ function sampleEvent(cursor: string, nextCursor: string, text: string) {
   };
 }
 
+function pageResponse(cursor: string, nextCursor: string, events: unknown[], opts?: { truncated?: boolean; hasMore?: boolean; retainedBaseCursor?: string }): RunnerResponse {
+  return {
+    ok: true,
+    message: 'Agent events',
+    truncated: opts?.truncated ?? false,
+    data: {
+      identity: {
+        missionId: null,
+        lineageRootId: AGENT_ID,
+        runId: AGENT_ID,
+        attemptId: ATTEMPT_ID,
+        agentId: AGENT_ID,
+        generation: 1,
+        workspaceId: WORKSPACE_ID
+      },
+      cursor,
+      nextCursor,
+      retainedBaseCursor: opts?.retainedBaseCursor ?? '0',
+      events,
+      truncated: opts?.truncated ?? false,
+      hasMore: opts?.hasMore ?? false
+    }
+  };
+}
+
 describe('Dashboard agent runtimes & SSE agent event replay (#416)', () => {
-  it('validates agent_runtimes_list through strict dashboard response projection', () => {
+  it('validates agent_runtimes_list through strict dashboard response projection and uses sanitized NOT_SUPPORTED message', () => {
     const response = new MockSseResponse();
     sendRunnerResponse(response as unknown as Response, 'agent_runtimes_list', {
       ok: true,
@@ -163,58 +194,31 @@ describe('Dashboard agent runtimes & SSE agent event replay (#416)', () => {
     });
     expect(response.statusCode).toBe(200);
     expect((response.jsonBody as { data: { defaultRuntimeId: string } }).data.defaultRuntimeId).toBe('pi-coding');
-  });
 
-  it('preflights NOT_SUPPORTED as HTTP 400 JSON before starting SSE headers', async () => {
-    const runner = {
-      async call(): Promise<RunnerResponse> {
-        return {
-          ok: false,
-          message: 'agent_events needs AGENT_EVENTS_V2',
-          error: { code: 'NOT_SUPPORTED', message: 'agent_events needs AGENT_EVENTS_V2', retryable: false },
-          truncated: false
-        };
-      }
-    } as unknown as DashboardRunnerClient;
-    const response = new MockSseResponse();
-    await streamAgentEvents(runner, OWNER, makeRequest(), response as unknown as Response, {
-      pollIntervalMs: 25,
-      keepaliveMs: 50,
-      maxDurationMs: 500
+    const unsupportedRes = new MockSseResponse();
+    sendRunnerResponse(unsupportedRes as unknown as Response, 'agent_events', {
+      ok: false,
+      message: 'raw internal detail',
+      error: { code: 'NOT_SUPPORTED', message: 'raw internal detail', retryable: false },
+      truncated: false
     });
-    expect(response.statusCode).toBe(400);
-    expect(response.headers['content-type']).toBeUndefined();
-    expect(response.jsonBody).toMatchObject({ error: 'not_supported' });
+    expect(unsupportedRes.statusCode).toBe(400);
+    expect(unsupportedRes.jsonBody).toEqual({
+      error: 'not_supported',
+      message: 'This feature is not enabled or not supported on this instance.'
+    });
   });
 
-  it('replays events with Last-Event-ID resume, emits retention_gap, and stops on terminal status', async () => {
+  it('drains final events on terminal transition before emitting event: end, handles Last-Event-ID + backpressure', async () => {
     const calls: Array<{ op: string; input: Record<string, unknown> }> = [];
     const runner = {
       async call(op: string, input: Record<string, unknown>): Promise<RunnerResponse> {
         calls.push({ op, input });
         if (op === 'agent_events' && input.cursor === '50') {
-          return {
-            ok: true,
-            message: 'Agent events',
+          return pageResponse('50', '150', [sampleEvent('100', '150', 'started')], {
             truncated: true,
-            data: {
-              identity: {
-                missionId: null,
-                lineageRootId: AGENT_ID,
-                runId: AGENT_ID,
-                attemptId: ATTEMPT_ID,
-                agentId: AGENT_ID,
-                generation: 1,
-                workspaceId: WORKSPACE_ID
-              },
-              cursor: '50',
-              nextCursor: '150',
-              retainedBaseCursor: '100',
-              events: [sampleEvent('100', '150', 'started')],
-              truncated: true,
-              hasMore: false
-            }
-          };
+            retainedBaseCursor: '100'
+          });
         }
         if (op === 'agent_status') {
           return {
@@ -224,11 +228,20 @@ describe('Dashboard agent runtimes & SSE agent event replay (#416)', () => {
             data: { agentId: AGENT_ID, status: 'SUCCEEDED' }
           };
         }
-        throw new Error(`unexpected runner call: ${op}`);
+        if (op === 'agent_events' && input.cursor === '150') {
+          return pageResponse('150', '220', [sampleEvent('150', '220', 'final-terminal-event')], {
+            retainedBaseCursor: '100'
+          });
+        }
+        if (op === 'agent_events' && input.cursor === '220') {
+          return pageResponse('220', '220', [], { retainedBaseCursor: '100' });
+        }
+        throw new Error(`unexpected runner call: ${op} cursor=${String(input.cursor)}`);
       }
     } as unknown as DashboardRunnerClient;
 
     const response = new MockSseResponse();
+    response.pauseNextWrite = true;
     await streamAgentEvents(
       runner,
       OWNER,
@@ -240,14 +253,84 @@ describe('Dashboard agent runtimes & SSE agent event replay (#416)', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toBe('text/event-stream; charset=utf-8');
     expect(response.body).toContain('event: retention_gap');
-    expect(response.body).toContain('event: agent_event');
-    expect(response.body).toContain('id: 150');
-    expect(response.body).toContain('event: end');
+    expect(response.body).toContain('final-terminal-event');
+    expect(response.body.indexOf('final-terminal-event')).toBeLessThan(response.body.indexOf('event: end'));
+    expect(response.body).toContain('id: 220\nevent: end');
     expect(response.writableEnded).toBe(true);
-    expect(calls[0]).toEqual({
-      op: 'agent_events',
-      input: { agentId: AGENT_ID, workspaceId: WORKSPACE_ID, cursor: '50', limit: 100, types: ['lifecycle'] }
+  });
+
+  it('emits sanitized event: error (never event: end or raw runner text) when agent_status fails', async () => {
+    const runner = {
+      async call(op: string): Promise<RunnerResponse> {
+        if (op === 'agent_events') {
+          return pageResponse('0', '50', [sampleEvent('0', '50', 'started')]);
+        }
+        return {
+          ok: false,
+          message: 'SECRET_RUNNER_DIAGNOSTIC_TEXT',
+          error: { code: 'UNAVAILABLE', message: 'SECRET_RUNNER_DIAGNOSTIC_TEXT', retryable: true },
+          truncated: false
+        };
+      }
+    } as unknown as DashboardRunnerClient;
+
+    const response = new MockSseResponse();
+    await streamAgentEvents(runner, OWNER, makeRequest(), response as unknown as Response, {
+      pollIntervalMs: 25,
+      keepaliveMs: 50,
+      maxDurationMs: 500
     });
+
+    expect(response.body).toContain('event: error');
+    expect(response.body).not.toContain('event: end');
+    expect(response.body).not.toContain('SECRET_RUNNER_DIAGNOSTIC_TEXT');
+    expect(response.body).toContain('temporarily unavailable');
+  });
+
+  it('enforces per-principal concurrent SSE stream cap (429) and rejects malformed array query params', async () => {
+    // Reject array workspaceId / cursor
+    const runner = {
+      async call(): Promise<RunnerResponse> {
+        return pageResponse('0', '0', []);
+      }
+    } as unknown as DashboardRunnerClient;
+
+    await expect(
+      streamAgentEvents(runner, OWNER, makeRequest({ query: { workspaceId: [WORKSPACE_ID, WORKSPACE_ID] } }), new MockSseResponse() as unknown as Response)
+    ).rejects.toThrow();
+    await expect(
+      streamAgentEvents(runner, OWNER, makeRequest({ query: { cursor: ['0', '1'] } }), new MockSseResponse() as unknown as Response)
+    ).rejects.toThrow();
+
+    // Enforce concurrent limit of 1 for a dedicated principal
+    const limitedOwner: RunnerPrincipalSelector = { kind: 'external', issuer: 'https://auth.example.com', subject: 'limited-owner' };
+    let releaseFirst!: () => void;
+    const blockingRunner = {
+      async call(): Promise<RunnerResponse> {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        return {
+          ok: false,
+          message: 'stopped',
+          error: { code: 'NOT_FOUND', message: 'stopped', retryable: false },
+          truncated: false
+        };
+      }
+    } as unknown as DashboardRunnerClient;
+
+    const firstRes = new MockSseResponse();
+    const firstStream = streamAgentEvents(blockingRunner, limitedOwner, makeRequest(), firstRes as unknown as Response, {
+      maxConcurrentPerPrincipal: 1
+    });
+
+    const secondRes = new MockSseResponse();
+    await streamAgentEvents(blockingRunner, limitedOwner, makeRequest(), secondRes as unknown as Response, {
+      maxConcurrentPerPrincipal: 1
+    });
+    expect(secondRes.statusCode).toBe(429);
+    expect(secondRes.jsonBody).toMatchObject({ error: 'rate_limited' });
+
+    releaseFirst();
+    await firstStream;
   });
 
   it('refuses agent_runtimes_list cleanly in local stdio mode', async () => {

@@ -574,11 +574,27 @@ export function createDashboardRouter(config: ApiConfig, runner: DashboardRunner
     } catch (error) { next(error); }
   });
 
+  const runtimesListQuery = z.object({
+    category: z.enum(['builtin', 'managed_cli', 'remote_provider']).optional(),
+    includeUnavailable: z.enum(['true', 'false']).optional()
+  }).strict();
+
+  const agentEventsQuery = z.object({
+    workspaceId: workspaceId.optional(),
+    cursor: z.string().regex(/^(?:0|[1-9]\d*)$/).optional(),
+    limit: z.string().regex(/^[1-9]\d{0,2}$/).transform(Number).pipe(z.number().int().min(1).max(200)).optional(),
+    limitBytes: z.string().regex(/^[1-9]\d{0,5}$/).transform(Number).pipe(z.number().int().min(1_024).max(262_144)).optional(),
+    types: z.union([z.string(), z.array(z.string())]).optional()
+  }).strict();
+
   router.get('/api/v1/agent-runtimes', async (request: DashboardRequest, response, next) => {
-    await call(runner, request, response, next, 'agent_runtimes_list', {
-      ...(typeof request.query.category === 'string' && request.query.category.length > 0 ? { category: request.query.category } : {}),
-      ...(request.query.includeUnavailable === 'false' ? { includeUnavailable: false } : {})
-    });
+    try {
+      const parsed = runtimesListQuery.parse(request.query);
+      await call(runner, request, response, next, 'agent_runtimes_list', {
+        ...(parsed.category !== undefined ? { category: parsed.category } : {}),
+        ...(parsed.includeUnavailable !== undefined ? { includeUnavailable: parsed.includeUnavailable === 'true' } : {})
+      });
+    } catch (error) { next(error); }
   });
 
   router.get('/api/v1/agents/:agentId', async (request: DashboardRequest, response, next) => {
@@ -597,20 +613,21 @@ export function createDashboardRouter(config: ApiConfig, runner: DashboardRunner
   });
 
   router.get('/api/v1/agents/:agentId/events', async (request: DashboardRequest, response, next) => {
-    const rawTypes = request.query.types;
-    const types: unknown[] | undefined = typeof rawTypes === 'string' && rawTypes.trim().length > 0
-      ? rawTypes.split(',').map((entry) => entry.trim()).filter(Boolean)
-      : Array.isArray(rawTypes)
-        ? rawTypes.flatMap((entry) => (typeof entry === 'string' ? entry.split(',').map((s) => s.trim()).filter(Boolean) : [null]))
-        : undefined;
-    await call(runner, request, response, next, 'agent_events', {
-      agentId: agentId.parse(request.params.agentId),
-      ...(typeof request.query.workspaceId === 'string' ? { workspaceId: workspaceId.parse(request.query.workspaceId) } : {}),
-      ...(typeof request.query.cursor === 'string' ? { cursor: request.query.cursor } : {}),
-      ...(typeof request.query.limit === 'string' && /^\d{1,3}$/.test(request.query.limit) ? { limit: Number(request.query.limit) } : {}),
-      ...(typeof request.query.limitBytes === 'string' && /^\d{1,6}$/.test(request.query.limitBytes) ? { limitBytes: Number(request.query.limitBytes) } : {}),
-      ...(types && types.length > 0 ? { types } : {})
-    });
+    try {
+      const parsed = agentEventsQuery.parse(request.query);
+      const types = parsed.types === undefined
+        ? undefined
+        : (Array.isArray(parsed.types) ? parsed.types : [parsed.types])
+            .flatMap((entry) => entry.split(',').map((s) => s.trim()).filter(Boolean));
+      await call(runner, request, response, next, 'agent_events', {
+        agentId: agentId.parse(request.params.agentId),
+        ...(parsed.workspaceId !== undefined ? { workspaceId: parsed.workspaceId } : {}),
+        ...(parsed.cursor !== undefined ? { cursor: parsed.cursor } : {}),
+        ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+        ...(parsed.limitBytes !== undefined ? { limitBytes: parsed.limitBytes } : {}),
+        ...(types && types.length > 0 ? { types } : {})
+      });
+    } catch (error) { next(error); }
   });
 
   router.get('/api/v1/agents/:agentId/events/stream', async (request: DashboardRequest, response, next) => {
