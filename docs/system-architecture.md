@@ -144,7 +144,10 @@ in the runner and in the agent image, only when the operator opts in
 stays the default and both session persistence and the durable engine stay
 flag-gated opt-ins, with the measurements behind that decision. The proposed direction toward goal-first autonomous
 agents and durable missions is in
-[ADR 0007](adr/0007-autonomous-pi-agents-and-missions.md).
+[ADR 0007](adr/0007-autonomous-pi-agents-and-missions.md), and the unified
+runtime-agnostic control plane for Pi and managed CLI runtimes (Claude Code,
+Codex CLI, Antigravity CLI) is in
+[ADR 0011](adr/0011-unified-agent-runtime-control-plane.md).
 
 The gateway budget is conservative by design, so it never charges less than
 the provider bills. Each request reserves its worst case before it goes
