@@ -231,13 +231,13 @@ export class LocalWorkspaceBackend implements OperationBackend {
         truncated: false
       };
     }
-    if (operation === 'agent_events') {
+    if (operation === 'agent_events' || operation === 'agent_runtimes_list') {
       return {
         ok: false,
-        message: 'agent_events is unsupported in local stdio mode because coding agents run on the remote runner',
+        message: `${operation} is unsupported in local stdio mode because coding agents run on the remote runner`,
         error: {
           code: 'INVALID_INPUT',
-          message: 'agent_events is unsupported in local stdio mode because coding agents run on the remote runner',
+          message: `${operation} is unsupported in local stdio mode because coding agents run on the remote runner`,
           retryable: false
         },
         truncated: false

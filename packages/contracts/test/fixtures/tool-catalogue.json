@@ -952,6 +952,14 @@
       "destructive": false,
       "idempotent": true,
       "openWorld": false
+    },
+    {
+      "name": "agent_runtimes_list",
+      "title": "List coding agent runtimes",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": false
     }
   ],
   "automationTools": [

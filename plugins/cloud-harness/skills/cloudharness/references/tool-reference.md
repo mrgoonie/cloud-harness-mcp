@@ -42,7 +42,7 @@ Coding agents: `agent_spawn` `agent_status` `agent_logs` `agent_message`
 See [agent traces](agent-traces.md).
 
 `agent_traces_list` `agent_trace_get` `agent_trace_spans` `agent_trace_export`
-`agent_events`
+`agent_events` `agent_runtimes_list`
 
 ## Managed toolbox packages
 

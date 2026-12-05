@@ -270,7 +270,8 @@ describe('RuntimeRegistry and Pi facades (#416)', () => {
       'packages/contracts/src/agent-runtimes-api.ts',
       'apps/runner/src/agent-runtimes/index.ts',
       'apps/runner/src/agent-runtimes/ports.ts',
-      'apps/runner/src/agent-runtimes/runtime-registry.ts'
+      'apps/runner/src/agent-runtimes/runtime-registry.ts',
+      'apps/runner/src/agent-runtimes/command-broker.ts'
     ];
     const forbiddenLiteral = /['"`](?:claude|claude-code|codex|codex-cli|antigravity|antigravity-cli|agy)['"`]/i;
 

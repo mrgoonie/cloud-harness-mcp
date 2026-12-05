@@ -95,15 +95,15 @@ describe('agent-runtimes-api contracts (#416)', () => {
     expect(RuntimeDescriptorSchema.safeParse(sampleDescriptor({ documentationUrl: 'http://example.com/docs' })).success).toBe(false);
     expect(RuntimeDescriptorSchema.safeParse(sampleDescriptor({ documentationUrl: 'file:///etc/passwd' })).success).toBe(false);
 
-    // Reject duplicate runtime IDs or missing defaultRuntimeId in non-empty list.
+    // Reject duplicate runtime IDs; allow filtered subsets where defaultRuntimeId was filtered out.
     expect(AgentRuntimesListDataSchema.safeParse({
       defaultRuntimeId: 'pi-coding',
       runtimes: [descriptor, descriptor]
     }).success).toBe(false);
     expect(AgentRuntimesListDataSchema.safeParse({
-      defaultRuntimeId: 'missing-runtime',
-      runtimes: [descriptor]
-    }).success).toBe(false);
+      defaultRuntimeId: 'pi-coding',
+      runtimes: [sampleDescriptor({ runtimeId: 'synthetic-cli', category: 'managed_cli', defaultForWorkspace: false, capabilities: sampleCapabilities({ nativeToolExecution: true, traceCoverage: 'partial', requiresNetworkNone: false, supportsNetworkNone: false, requiresVendorEgress: true }) })]
+    }).success).toBe(true);
   });
 
   it('enforces cross-field capability consistency invariants', () => {

@@ -4657,6 +4657,14 @@ git -c http.followRedirects=false -c core.hooksPath=/dev/null ls-remote "$1" "$2
         now: Date.now(), maxSpans: this.config.agentTraces?.maxSpansPerTrace ?? 2_000
       });
     }
+    // Runtime discovery is instance-scoped and read-only, so callers can inspect capabilities before opening a workspace.
+    if (operation === 'agent_runtimes_list') {
+      if (!this.agentManager) throw new HarnessError('UNAVAILABLE', 'agent execution is not configured', 503, false);
+      return await this.agentManager.listRuntimes({
+        category: validated.category as string | undefined,
+        includeUnavailable: validated.includeUnavailable as boolean | undefined
+      });
+    }
     if (operation === 'operation_status') {
       const op = this.ownedOperation(ownerId, validated.operationId as string);
       const offset = validated.cursor ? Number(validated.cursor) : 0;

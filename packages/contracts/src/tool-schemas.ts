@@ -18,6 +18,7 @@ import {
 import { ModelCatalogSearchInputSchema } from './model-catalog-schemas.js';
 import { AgentTraceExportInputSchema, AgentTraceGetInputSchema, AgentTraceSpansInputSchema, AgentTracesListInputSchema } from './agent-traces-api.js';
 import { AgentEventTypeSchema } from './agent-events-api.js';
+import { RuntimeCategorySchema } from './agent-runtimes-api.js';
 import { PackagesApplyInputSchema, PackagesListInputSchema, PackagesPlanInputSchema, PackagesRemoveInputSchema, PackagesRollbackInputSchema, PackagesStatusInputSchema } from './package-schemas.js';
 import {
   JournalTypeSchema,
@@ -1491,6 +1492,12 @@ const schemas = {
     status: AgentStatusSchema.optional(),
     cursor: positiveDecimalCursor.optional(),
     limit: z.number().int().min(1).max(100).default(50)
+  }).strict(),
+  agent_runtimes_list: z.object({
+    category: RuntimeCategorySchema.optional()
+      .describe('Optional filter by runtime category: builtin, managed_cli, or remote_provider.'),
+    includeUnavailable: z.boolean().default(true)
+      .describe('Whether to include disabled or not-yet-installed runtimes in the result.')
   }).strict()
 };
 
@@ -1542,7 +1549,8 @@ const titles: Record<RunnerOperation, string> = {
   agent_events: 'Read coding agent events',
   agent_message: 'Message coding agent',
   agent_cancel: 'Cancel coding agent',
-  agent_list: 'List coding agents'
+  agent_list: 'List coding agents',
+  agent_runtimes_list: 'List coding agent runtimes'
 };
 
 const descriptions: Record<RunnerOperation, string> = {
@@ -1661,6 +1669,7 @@ const descriptions: Record<RunnerOperation, string> = {
   agent_message: 'Send an idempotent steering or follow-up message to a running coding agent.',
   agent_cancel: 'Cancel an in-flight coding agent and cascade cancellation to all its child agents.',
   agent_list: 'List coding agents in a workspace with bounded pagination.',
+  agent_runtimes_list: 'List registered coding agent runtimes on this instance with their capability matrix, auth methods, pinned version policy, network requirements, trace coverage, and health probe. Read-only and workspace-independent.',
   agent_traces_list: 'List your durable coding-agent run traces, newest first, with KPI aggregates on the first page (state counts, tokens, cost, model-call p50/p95 latency and time to first token, per-profile cohorts). Filter by workspaceId, agentId, profileId, state, workflowId, and a since/until start-time window; page with the opaque cursor. Read-only. Traces outlive their workspace until retention removes them; a cursor whose position was removed fails with TRACE_EXPIRED. Returns FEATURE_DISABLED when the operator has not enabled agent traces.',
   agent_trace_get: 'Read one agent trace: state and finish reason, the immutable model profile revision, token and cost totals with their provenance, coverage, and the reconciliation of model-call spans against the agent usage ledger and the gateway settlement. Read-only; no prompts, model output, or tool arguments.',
   agent_trace_spans: 'Page through the spans of one agent trace in recording order (span sequence, not start time): the agent run, each model call (timings, time to first token, tokens, cost, error class), each tool call (operation, outcome, input digest, and a redacted input preview only when the operator enabled one), budget reservation, lease issue, settlement and limit spans, and the gateway settlement. Optional kind filter. Read-only.',
@@ -1677,7 +1686,7 @@ const readOnly = new Set<RunnerOperation>([
   'knowledge_read', 'knowledge_list', 'knowledge_search', 'knowledge_graph', 'deployments_list',
   'artifacts_list', 'artifacts_read', 'secrets_list', 'github_read',
   'packages_list', 'packages_status',
-  'agent_status', 'agent_result', 'agent_logs', 'agent_events', 'agent_list',
+  'agent_status', 'agent_result', 'agent_logs', 'agent_events', 'agent_list', 'agent_runtimes_list',
   'model_provider_list', 'model_catalog_search', 'model_profile_list', 'model_profile_validate', 'model_spend_summary',
   'agent_traces_list', 'agent_trace_get', 'agent_trace_spans', 'agent_trace_export'
 ]);
@@ -1706,7 +1715,7 @@ const idempotent = new Set<RunnerOperation>([
   'deployments_list',
   'artifacts_list', 'artifacts_read', 'secrets_list', 'github_read',
   'packages_apply', 'packages_list', 'packages_status', 'packages_rollback',
-  'agent_spawn', 'agent_status', 'agent_result', 'agent_logs', 'agent_events', 'agent_message', 'agent_cancel', 'agent_list',
+  'agent_spawn', 'agent_status', 'agent_result', 'agent_logs', 'agent_events', 'agent_message', 'agent_cancel', 'agent_list', 'agent_runtimes_list',
   'model_provider_list', 'model_catalog_search', 'model_profile_list', 'model_profile_validate', 'model_profile_create', 'model_profile_update',
   'model_spend_summary',
   'agent_traces_list', 'agent_trace_get', 'agent_trace_spans', 'agent_trace_export'

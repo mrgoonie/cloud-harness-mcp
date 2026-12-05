@@ -12,6 +12,7 @@ import { PathIdMismatchError, withPathIds } from './dashboard-path-ids.js';
 import { registerDashboardGatewayRoutes } from './dashboard-gateway-router.js';
 import { registerDashboardTerminalRoutes } from './dashboard-terminal-router.js';
 import { registerDashboardTraceRoutes } from './dashboard-traces-router.js';
+import { streamAgentEvents } from './dashboard-agent-events-stream.js';
 import type { McpGatewayService } from './mcp-gateway/service.js';
 import { loadChangelog } from './dashboard-changelog.js';
 import { serverVersion } from './version.js';
@@ -573,6 +574,13 @@ export function createDashboardRouter(config: ApiConfig, runner: DashboardRunner
     } catch (error) { next(error); }
   });
 
+  router.get('/api/v1/agent-runtimes', async (request: DashboardRequest, response, next) => {
+    await call(runner, request, response, next, 'agent_runtimes_list', {
+      ...(typeof request.query.category === 'string' && request.query.category.length > 0 ? { category: request.query.category } : {}),
+      ...(request.query.includeUnavailable === 'false' ? { includeUnavailable: false } : {})
+    });
+  });
+
   router.get('/api/v1/agents/:agentId', async (request: DashboardRequest, response, next) => {
     await call(runner, request, response, next, 'agent_status', {
       agentId: agentId.parse(request.params.agentId),
@@ -586,6 +594,34 @@ export function createDashboardRouter(config: ApiConfig, runner: DashboardRunner
       ...(typeof request.query.workspaceId === 'string' ? { workspaceId: workspaceId.parse(request.query.workspaceId) } : {}),
       ...(typeof request.query.cursor === 'string' ? { cursor: request.query.cursor } : {})
     });
+  });
+
+  router.get('/api/v1/agents/:agentId/events', async (request: DashboardRequest, response, next) => {
+    const rawTypes = request.query.types;
+    const types: unknown[] | undefined = typeof rawTypes === 'string' && rawTypes.trim().length > 0
+      ? rawTypes.split(',').map((entry) => entry.trim()).filter(Boolean)
+      : Array.isArray(rawTypes)
+        ? rawTypes.flatMap((entry) => (typeof entry === 'string' ? entry.split(',').map((s) => s.trim()).filter(Boolean) : [null]))
+        : undefined;
+    await call(runner, request, response, next, 'agent_events', {
+      agentId: agentId.parse(request.params.agentId),
+      ...(typeof request.query.workspaceId === 'string' ? { workspaceId: workspaceId.parse(request.query.workspaceId) } : {}),
+      ...(typeof request.query.cursor === 'string' ? { cursor: request.query.cursor } : {}),
+      ...(typeof request.query.limit === 'string' && /^\d{1,3}$/.test(request.query.limit) ? { limit: Number(request.query.limit) } : {}),
+      ...(typeof request.query.limitBytes === 'string' && /^\d{1,6}$/.test(request.query.limitBytes) ? { limitBytes: Number(request.query.limitBytes) } : {}),
+      ...(types && types.length > 0 ? { types } : {})
+    });
+  });
+
+  router.get('/api/v1/agents/:agentId/events/stream', async (request: DashboardRequest, response, next) => {
+    const selected = principal(request, response);
+    if (!selected) return;
+    try {
+      await streamAgentEvents(runner, selected, request, response);
+    } catch (error) {
+      if (response.headersSent) { response.end(); return; }
+      next(error);
+    }
   });
 
   router.post('/api/v1/agents/:agentId/messages', async (request: DashboardRequest, response, next) => {

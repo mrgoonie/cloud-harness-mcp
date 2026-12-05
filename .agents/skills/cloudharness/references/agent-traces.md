@@ -136,3 +136,16 @@ unless the owner enabled `AGENT_EVENTS_V2`; fall back to `agent_logs`).
 <!-- cloudharness-example:agent_events
 {"agentId":"agent_aaaaaaaaaaaaaaaaaaaa","cursor":"0","limit":50,"types":["lifecycle","tool"]}
 -->
+
+<!-- cloudharness-tool:agent_runtimes_list -->
+### `agent_runtimes_list`
+
+List registered coding agent runtimes on the remote runner without opening a
+workspace first. Returns `defaultRuntimeId` and each runtime's capability
+matrix (persistence, continuation, resume, steering, network requirements,
+trace coverage), supported auth methods, pinned version policy, and live
+health probe.
+
+<!-- cloudharness-example:agent_runtimes_list
+{}
+-->

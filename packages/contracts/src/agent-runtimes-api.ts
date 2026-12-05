@@ -194,13 +194,6 @@ export const AgentRuntimesListDataSchema = z.object({
     }
     seen.add(id);
   }
-  if (value.runtimes.length > 0 && !seen.has(value.defaultRuntimeId)) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['defaultRuntimeId'],
-      message: 'defaultRuntimeId must match a registered runtime when runtimes is non-empty'
-    });
-  }
 });
 
 /**

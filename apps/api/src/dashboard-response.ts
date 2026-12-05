@@ -1,20 +1,29 @@
 import type { Response } from 'express';
-import { OAuthClientRegistrationResultSchema, OAuthGrantSettingsViewSchema, type RunnerResponse } from '@cloud-harness/contracts';
+import {
+  AgentEventsDataSchema,
+  AgentRuntimesListDataSchema,
+  OAuthClientRegistrationResultSchema,
+  OAuthGrantSettingsViewSchema,
+  type RunnerResponse
+} from '@cloud-harness/contracts';
 import type { z } from 'zod';
 
 /**
  * Operations whose answer reaches the browser only when it matches a strict schema: the inbound
- * OAuth settings view, and the one-time OAuth client registration (which carries a client secret).
+ * OAuth settings view, the one-time OAuth client registration (which carries a client secret),
+ * runtime discovery, and canonical agent events.
  */
 const strictOperations: Record<string, { schema: z.ZodType; unexpected: string }> = {
   oauth_settings_get: { schema: OAuthGrantSettingsViewSchema, unexpected: 'OAuth session settings returned an unexpected answer, so nothing is shown. Reload to try again.' },
   oauth_settings_update: { schema: OAuthGrantSettingsViewSchema, unexpected: 'OAuth session settings returned an unexpected answer, so nothing is shown. Reload to try again.' },
   oauth_redirect_uris_update: { schema: OAuthGrantSettingsViewSchema, unexpected: 'OAuth session settings returned an unexpected answer, so nothing is shown. Reload to try again.' },
-  oauth_client_register: { schema: OAuthClientRegistrationResultSchema, unexpected: 'The client registration returned an unexpected answer, so no credentials are shown. Try again.' }
+  oauth_client_register: { schema: OAuthClientRegistrationResultSchema, unexpected: 'The client registration returned an unexpected answer, so no credentials are shown. Try again.' },
+  agent_runtimes_list: { schema: AgentRuntimesListDataSchema, unexpected: 'Agent runtimes returned an unexpected answer. Reload to try again.' },
+  agent_events: { schema: AgentEventsDataSchema, unexpected: 'Agent events returned an unexpected answer. Reload to try again.' }
 };
 
 const statuses: Record<string, number> = {
-  AUTHENTICATION_FAILED: 401, FORBIDDEN: 404, INVALID_INPUT: 400, NOT_FOUND: 404,
+  AUTHENTICATION_FAILED: 401, FORBIDDEN: 404, INVALID_INPUT: 400, NOT_SUPPORTED: 400, NOT_FOUND: 404,
   CONFLICT: 409, STALE_GENERATION: 409, EXPIRED: 410, LIMIT_EXCEEDED: 429, TIMEOUT: 504,
   CANCELLED: 409, UNAVAILABLE: 503, DEPENDENCY_EGRESS_UNAVAILABLE: 503, INTERNAL_ERROR: 500,
   PRIVILEGE_APPROVAL_REQUIRED: 428,
@@ -266,6 +275,8 @@ export const DASHBOARD_RESPONSE_OPERATIONS = [
   'agent_list',
   'agent_status',
   'agent_logs',
+  'agent_events',
+  'agent_runtimes_list',
   'agent_message',
   'agent_cancel',
   'tasks_status',

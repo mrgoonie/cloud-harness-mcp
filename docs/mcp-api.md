@@ -515,6 +515,17 @@ Agent calls do not refresh the parent workspace idle TTL.
   entries (including `lease`, `lineageSpend`, and `terminalReasonCode`) without log payloads.
   Its cursor is opaque (unlike a log cursor), and optional parent/status
   filters narrow the page.
+- `agent_runtimes_list` is a read-only, workspace-independent discovery tool
+  returning `defaultRuntimeId` and the registered `RuntimeDescriptor` list
+  (`packages/contracts/src/agent-runtimes-api.ts`, backed by `RuntimeRegistry`
+  in `apps/runner/src/agent-runtimes/runtime-registry.ts`), including
+  capabilities (`sessionPersisted`, `sessionContinuable`, `runResumable`,
+  `attemptRecoverable`, `requiresNetworkNone`, `supportsNetworkNone`,
+  `traceCoverage`), auth methods, pinned version policy, and live health probe.
+  The Dashboard BFF exposes the same catalog at `GET /api/v1/agent-runtimes`,
+  canonical event paging at `GET /api/v1/agents/:agentId/events`, and SSE
+  replay (with `Last-Event-ID` cursor resume and `retention_gap` events) at
+  `GET /api/v1/agents/:agentId/events/stream`.
 
 Spawn and message idempotency records are durable for the active workspace.
 They are never evicted to admit fresh side effects: once the configured

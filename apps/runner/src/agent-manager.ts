@@ -80,6 +80,12 @@ import {
   type AgentToolOutcome
 } from './agent-protocol.js';
 import { piCodingAdapter, piDurableAdapter, type AgentRuntimeAdapter, type AgentRuntimeSession } from './agent-runtime-adapter.js';
+import {
+  AgentCommandBroker,
+  createPiCodingRuntimeAdapter,
+  createPiDurableRuntimeAdapter,
+  RuntimeRegistry
+} from './agent-runtimes/index.js';
 import { DurableSessionStore } from './durable-session-store.js';
 import { DockerAgentLauncher, type AgentLaunchSpec, type AgentLauncher, type AgentRuntimeProcess } from './agent-launcher.js';
 import type { StateStore, WorkspaceRecord } from './state-store.js';
@@ -204,6 +210,8 @@ export type AgentManagerDependencies = {
   spendLedger?: ModelSpendLedger | undefined;
   eventStore?: AgentEventStore | undefined;
   checkpoints?: AgentCheckpointStore | undefined;
+  runtimeRegistry?: RuntimeRegistry | undefined;
+  commandBroker?: AgentCommandBroker | undefined;
   /** Runner-side session stores of durable-runtime agents; absent means no store, so durable runs cannot start. */
   durableSessions?: DurableSessionStore | undefined;
   now?: (() => number) | undefined;
@@ -324,6 +332,8 @@ export class AgentManager {
   private readonly spendLedger: ModelSpendLedger;
   private readonly eventStore: AgentEventStore;
   private readonly checkpoints?: AgentCheckpointStore | undefined;
+  private readonly runtimeRegistry: RuntimeRegistry;
+  private readonly commandBroker: AgentCommandBroker;
   private readonly durableSessions: DurableSessionStore;
   private readonly adapters: Readonly<Record<AgentRuntimeKind, AgentRuntimeAdapter>>;
   private lastSpendSweepAt = 0;
@@ -355,12 +365,52 @@ export class AgentManager {
     this.checkpoints = dependencies.checkpoints;
     this.durableSessions = dependencies.durableSessions ?? new DurableSessionStore({ stateDir: undefined, enabled: false });
     this.adapters = { 'pi-coding': piCodingAdapter, 'pi-durable': piDurableAdapter(this.durableSessions) };
+    this.runtimeRegistry = dependencies.runtimeRegistry ?? new RuntimeRegistry({
+      adapters: [
+        createPiCodingRuntimeAdapter({
+          sessionPersistenceEnabled: config.sessionPersistenceEnabled,
+          legacyAdapter: this.adapters['pi-coding']
+        }),
+        createPiDurableRuntimeAdapter({
+          enabled: config.durableRuntimeEnabled,
+          legacyAdapter: this.adapters['pi-durable']
+        })
+      ]
+    });
+    this.commandBroker = dependencies.commandBroker ?? new AgentCommandBroker(store.database);
     // Durable lineage databases count toward the same aggregate session byte budgets as persisted logs.
     this.repository.countDurableStorage(this.durableSessions);
     this.epoch = this.repository.currentEpoch(store.instanceId());
     if (this.epoch === 0) {
       this.epoch = this.repository.bumpEpoch(store.instanceId(), this.now());
     }
+  }
+
+  /** Lists registered coding runtimes and their live capability/health descriptors (#416). */
+  async listRuntimes(options?: { category?: string | undefined; includeUnavailable?: boolean | undefined }): Promise<RunnerResponse> {
+    const raw = await this.runtimeRegistry.list({ now: new Date(this.now()) });
+    const includeUnavailable = options?.includeUnavailable ?? true;
+    const filtered = raw.runtimes.filter((runtime) => {
+      if (options?.category && runtime.category !== options.category) return false;
+      if (!includeUnavailable && (runtime.health.status === 'unavailable' || runtime.health.status === 'not_installed')) {
+        return false;
+      }
+      return true;
+    });
+    return success('Agent runtimes listed', {
+      defaultRuntimeId: raw.defaultRuntimeId,
+      runtimes: filtered
+    });
+  }
+
+  /** Exposes the runner's runtime registry so managed CLI adapters can register without core branching. */
+  runtimesRegistry(): RuntimeRegistry {
+    return this.runtimeRegistry;
+  }
+
+  /** Exposes the unified command broker for inspecting canonical command receipts. */
+  commands(): AgentCommandBroker {
+    return this.commandBroker;
   }
 
 
@@ -1046,30 +1096,51 @@ export class AgentManager {
     if (this.epoch !== this.repository.currentEpoch(this.store.instanceId())) {
       throw new HarnessError('CONFLICT', 'agent message lost its runtime epoch fence', 409, true);
     }
+    const payloadHash = digest({ mode: input.mode, message: text });
+    const idempotencyKey = input.idempotencyKey as string;
+    const mode = input.mode as 'steer' | 'followUp';
     const reserved = this.repository.reserveMessage({
       ownerId, workspaceId, agentId: record.id, generation: record.generation,
       runtimeEpoch: this.epoch,
-      idempotencyKey: input.idempotencyKey as string,
-      payloadHash: digest({ mode: input.mode, message: text }),
-      mode: input.mode as 'steer' | 'followUp', now: this.now()
+      idempotencyKey,
+      payloadHash,
+      mode, now: this.now()
     });
     if (reserved.replayed) return success('Agent message replayed', messageData(reserved.message, true));
+    this.commandBroker.reserve({
+      ownerId, agentId: record.id, generation: record.generation,
+      runtimeEpoch: this.epoch, idempotencyKey, kind: mode,
+      actorSource: 'mcp', payloadHash, now: this.now()
+    });
+    const transitionBroker = (nextState: 'SENT' | 'REJECTED' | 'UNKNOWN', reason?: string) => {
+      try {
+        this.commandBroker.transition({
+          ownerId, agentId: record.id, generation: record.generation,
+          runtimeEpoch: this.epoch, idempotencyKey, expectedState: 'RESERVED',
+          nextState, reason: reason ?? null, now: this.now()
+        });
+      } catch {
+        // Legacy message state remains authoritative if the broker receipt was already settled.
+      }
+    };
     const runtime = this.runtimes.get(record.id);
     if (!runtime || runtime.record.generation !== record.generation) {
       const unknown = this.repository.transitionMessage({
         ownerId, workspaceId, agentId: record.id, generation: record.generation,
-        idempotencyKey: input.idempotencyKey as string, expectedState: 'RESERVED', state: 'UNKNOWN',
+        idempotencyKey, expectedState: 'RESERVED', state: 'UNKNOWN',
         now: this.now(), error: 'agent runtime channel is unavailable'
       });
+      transitionBroker('UNKNOWN', 'agent runtime channel is unavailable');
       return success('Agent message outcome unknown', messageData(unknown ?? reserved.message, false));
     }
     const messageBytes = Buffer.byteLength(text, 'utf8');
     if (runtime.pendingMessages >= 64 || runtime.pendingMessageBytes + messageBytes > 512 * 1_024) {
       const rejected = this.repository.transitionMessage({
         ownerId, workspaceId, agentId: record.id, generation: record.generation,
-        idempotencyKey: input.idempotencyKey as string, expectedState: 'RESERVED', state: 'REJECTED',
+        idempotencyKey, expectedState: 'RESERVED', state: 'REJECTED',
         now: this.now(), error: 'agent message queue capacity is exhausted'
       });
+      transitionBroker('REJECTED', 'agent message queue capacity is exhausted');
       return success('Agent message rejected', messageData(rejected ?? reserved.message, false));
     }
     runtime.pendingMessages += 1;
@@ -1077,18 +1148,21 @@ export class AgentManager {
     let delivered = reserved.message;
     runtime.messageChain = runtime.messageChain.then(async () => {
       await runtime.channel.send({
-        type: 'message', requestId: randomUUID(), behavior: input.mode as 'steer' | 'followUp', text
+        type: 'message', requestId: randomUUID(), behavior: mode, text
       });
       delivered = this.repository.transitionMessage({
         ownerId, workspaceId, agentId: record.id, generation: record.generation,
-        idempotencyKey: input.idempotencyKey as string, expectedState: 'RESERVED', state: 'SENT', now: this.now()
+        idempotencyKey, expectedState: 'RESERVED', state: 'SENT', now: this.now()
       }) ?? delivered;
+      transitionBroker('SENT');
     }).catch((error: unknown) => {
+      const reason = (error instanceof Error ? error.message : 'message delivery failed').slice(0, 2_000);
       delivered = this.repository.transitionMessage({
         ownerId, workspaceId, agentId: record.id, generation: record.generation,
-        idempotencyKey: input.idempotencyKey as string, expectedState: 'RESERVED', state: 'UNKNOWN', now: this.now(),
-        error: (error instanceof Error ? error.message : 'message delivery failed').slice(0, 2_000)
+        idempotencyKey, expectedState: 'RESERVED', state: 'UNKNOWN', now: this.now(),
+        error: reason
       }) ?? delivered;
+      transitionBroker('UNKNOWN', reason);
     }).finally(() => {
       runtime.pendingMessages -= 1;
       runtime.pendingMessageBytes -= messageBytes;
