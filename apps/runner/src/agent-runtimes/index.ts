@@ -5,3 +5,5 @@ export * from './command-broker.js';
 export * from './managed-runtime-installer.js';
 export * from './runtime-credential-store.js';
 export * from './managed-manifests.js';
+export * from './managed-cli-runner.js';
+export * from './adapters/index.js';
