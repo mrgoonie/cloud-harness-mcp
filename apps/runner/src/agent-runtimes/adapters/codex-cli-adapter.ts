@@ -120,12 +120,11 @@ export function createCodexCliAdapter(options?: {
       return envVar ? { kind: 'env', envVar } : null;
     },
     buildLaunchSpec(request: ManagedCliLaunchRequest): ManagedCliLaunchSpec {
-      const argv: string[] = ['exec'];
+      const argv: string[] = ['exec', '--json', '--sandbox', SANDBOX_BY_PRESET[request.permissionPreset]];
+      if (request.model) argv.push('--model', request.model);
       if (request.resumeSessionId) {
         argv.push('resume', request.resumeSessionId);
       }
-      argv.push('--json', '--sandbox', SANDBOX_BY_PRESET[request.permissionPreset]);
-      if (request.model) argv.push('--model', request.model);
       argv.push('-');
       return {
         binary: binaryPath,

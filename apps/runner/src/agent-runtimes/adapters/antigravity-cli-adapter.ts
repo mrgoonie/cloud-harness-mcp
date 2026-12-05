@@ -46,18 +46,18 @@ function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-function mapAntigravityTerminalStatus(status: unknown): 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | undefined {
+function mapAntigravityTerminalStatus(status: unknown): 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT' {
   if (status === 'SUCCESS') return 'SUCCEEDED';
-  if (status === 'CANCELED' || status === 'INTERRUPTED') return 'CANCELLED';
-  if (status === 'ERROR' || status === 'INVALID') return 'FAILED';
-  return undefined;
+  if (status === 'TIMEOUT' || status === 'TIMED_OUT') return 'TIMED_OUT';
+  if (status === 'CANCELED' || status === 'CANCELLED' || status === 'INTERRUPTED') return 'CANCELLED';
+  return 'FAILED';
 }
 
 /**
  * Official Google Antigravity CLI (`agy`) managed runtime adapter (#748, ADR 0011).
  *
  * Uses documented non-interactive headless mode (`https://antigravity.google/docs/cli/headless/`):
- * `agy -p <prompt> --output-format stream-json --sandbox --mode <default|auto> --print-timeout <Ns>`
+ * `agy -p --output-format stream-json --sandbox --mode <default|auto> --print-timeout <Ns> -- <prompt>`
  * Never passes `--dangerously-skip-permissions`.
  *
  * Supports `api_key` (`GEMINI_API_KEY`) and headless enterprise `cloud_adc` (written to an
@@ -152,6 +152,7 @@ export function createAntigravityCliAdapter(options?: {
         `${timeoutSeconds}s`
       ];
       if (request.model) argv.push('--model', request.model);
+      if (request.effort) argv.push('--effort', request.effort);
       if (request.resumeSessionId) argv.push('--conversation', request.resumeSessionId);
       argv.push('--', request.prompt);
       return {

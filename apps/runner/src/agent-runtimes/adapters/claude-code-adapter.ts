@@ -165,18 +165,23 @@ export function createClaudeCodeAdapter(options?: {
           ? parsed.message as Record<string, unknown>
           : {};
         const content = Array.isArray(message.content) ? message.content : [];
-        const toolUse = content.find((part) => part && typeof part === 'object' && (part as Record<string, unknown>).type === 'tool_use') as Record<string, unknown> | undefined;
-        if (toolUse) {
-          return {
-            type: 'tool',
-            payload: { runtimeEvent: 'tool_use', toolName: toolUse.name ?? 'unknown', phase: 'start' },
-            nativeSessionId: sessionId
-          };
-        }
         const text = content
           .filter((part) => part && typeof part === 'object' && (part as Record<string, unknown>).type === 'text')
           .map((part) => String((part as Record<string, unknown>).text ?? ''))
           .join('');
+        const toolUse = content.find((part) => part && typeof part === 'object' && (part as Record<string, unknown>).type === 'tool_use') as Record<string, unknown> | undefined;
+        if (toolUse) {
+          return {
+            type: 'tool',
+            payload: {
+              runtimeEvent: 'tool_use',
+              toolName: toolUse.name ?? 'unknown',
+              phase: 'start',
+              ...(text.length > 0 ? { text } : {})
+            },
+            nativeSessionId: sessionId
+          };
+        }
         return {
           type: 'text_delta',
           payload: { runtimeEvent: 'assistant', text },

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import {
   HarnessError,
   type AgentEventType,
@@ -16,11 +17,14 @@ import type { CodingRuntimeAdapter } from './ports.js';
 import type { RuntimeCredentialStore } from './runtime-credential-store.js';
 import type { RuntimeRegistry } from './runtime-registry.js';
 
+export type ManagedCliReasoningEffort = 'low' | 'medium' | 'high';
+
 export type ManagedCliLaunchRequest = {
   prompt: string;
   cwd: string;
   permissionPreset: RuntimePermissionPreset;
   model?: string | undefined;
+  effort?: ManagedCliReasoningEffort | undefined;
   resumeSessionId?: string | undefined;
   maxTurns?: number | undefined;
   timeoutMs: number;
@@ -83,6 +87,7 @@ export type ManagedCliRunRequest = {
   prompt: string;
   permissionPreset: RuntimePermissionPreset;
   model?: string | undefined;
+  effort?: ManagedCliReasoningEffort | undefined;
   resumeSessionId?: string | undefined;
   maxTurns?: number | undefined;
   timeoutMs?: number | undefined;
@@ -108,7 +113,10 @@ export type ManagedCliRunResult = {
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_EVENTS = 5_000;
+const MAX_TURNS_CAP = 500;
 const KILL_GRACE_MS = 2_000;
+
+const ALLOWED_EFFORTS = new Set<ManagedCliReasoningEffort>(['low', 'medium', 'high']);
 
 /**
  * Safe minimal base environment for spawned CLI processes: intentionally omits runner secrets,
@@ -116,41 +124,78 @@ const KILL_GRACE_MS = 2_000;
  */
 const SAFE_BASE_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'] as const;
 
-const RESERVED_ENV_KEYS = new Set([
+const RESERVED_EXACT_ENV_KEYS = new Set([
   'HOME',
   'PATH',
-  'XDG_CONFIG_HOME',
-  'XDG_CACHE_HOME',
   'TMPDIR',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'NODE_OPTIONS',
+  'TEMP',
+  'TMP',
+  'SHELL',
+  'ZDOTDIR',
+  'PROMPT_COMMAND',
   'BASH_ENV',
   'ENV',
   'IFS',
+  'NODE_OPTIONS',
+  'RUBYOPT',
+  'PERL5OPT',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
   'SSL_CERT_FILE',
   'SSL_CERT_DIR',
   'NODE_EXTRA_CA_CERTS'
 ]);
 
+const RESERVED_ENV_PREFIXES = [
+  'LD_',
+  'DYLD_',
+  'XDG_',
+  'GIT_',
+  'PYTHON',
+  'RUNNER_',
+  'GITHUB_APP_',
+  'DOCKER_',
+  'ACCESS_',
+  'CF_',
+  'CLOUDFLARE_',
+  'HARNESS_',
+  'CH_',
+  'NPM_',
+  'UV_',
+  'BUN_',
+  'PNPM_'
+] as const;
+
 const ENV_VAR_NAME_PATTERN = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const SAFE_CREDENTIAL_FILENAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SENSITIVE_JSON_KEY_PATTERN = /secret|key|token|password|credential|auth|cert|private/i;
 
 const FORBIDDEN_UNSAFE_FLAGS = new Set([
   '--dangerously-skip-permissions',
   '--dangerously-bypass-approvals-and-sandbox',
+  '--allow-dangerously-skip-permissions',
   '--yolo',
-  '--allow-dangerously-skip-permissions'
+  '--no-sandbox'
 ]);
 
 const FORBIDDEN_FLAG_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['--permission-mode', new Set(['bypasspermissions'])],
-  ['--sandbox', new Set(['danger-full-access'])],
+  ['--permission-mode', new Set(['bypasspermissions', 'dontask'])],
+  ['--sandbox', new Set(['danger-full-access', 'false', 'off', 'none'])],
+  ['-s', new Set(['danger-full-access', 'false', 'off', 'none'])],
   ['--ask-for-approval', new Set(['never'])],
+  ['-a', new Set(['never'])],
   ['--mode', new Set(['yolo', 'bypass', 'bypasspermissions'])]
 ]);
+
+const FORBIDDEN_CONFIG_OVERRIDE_PATTERN = /\b(?:approval_policy\s*=\s*["']?never["']?|sandbox_mode\s*=\s*["']?danger-full-access["']?)/i;
+
+function isForbiddenEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (RESERVED_EXACT_ENV_KEYS.has(upper)) return true;
+  return RESERVED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 function isManagedCliSessionAdapter(adapter: CodingRuntimeAdapter): adapter is ManagedCliSessionAdapter {
   const candidate = adapter as Partial<ManagedCliSessionAdapter>;
@@ -182,7 +227,72 @@ function validateSafeOptionValue(fieldName: string, value: string | undefined): 
   }
 }
 
-function assertLaunchSpecSafe(launchSpec: ManagedCliLaunchSpec, secretValue: string): void {
+function collectSecretRedactionEntries(
+  runtimeId: RuntimeId,
+  secretValue: string,
+  extraSecretsToRedact?: Readonly<Record<string, string>>
+): Record<string, string> {
+  const entries: Record<string, string> = { ...(extraSecretsToRedact ?? {}) };
+  const prefix = `RUNTIME_CREDENTIAL_${runtimeId.toUpperCase().replaceAll('-', '_')}`;
+  let idx = 0;
+
+  const register = (raw: string) => {
+    if (raw.length < 4) return;
+    entries[`${prefix}_${idx++}`] = raw;
+    const jsonEscaped = JSON.stringify(raw).slice(1, -1);
+    if (jsonEscaped !== raw && jsonEscaped.length >= 4) {
+      entries[`${prefix}_ESC_${idx++}`] = jsonEscaped;
+    }
+  };
+
+  register(secretValue);
+
+  const trimmed = secretValue.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      let leafCount = 0;
+      const walk = (node: unknown, keyHint: string, depth: number) => {
+        if (depth > 8 || leafCount >= 64 || node === null || node === undefined) return;
+        if (typeof node === 'string') {
+          if ((SENSITIVE_JSON_KEY_PATTERN.test(keyHint) && node.length >= 4) || node.length >= 8) {
+            leafCount += 1;
+            register(node);
+          }
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node) walk(item, keyHint, depth + 1);
+          return;
+        }
+        if (typeof node === 'object') {
+          for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+            walk(v, k, depth + 1);
+          }
+        }
+      };
+      walk(parsed, '', 0);
+    } catch {
+      // Not valid JSON; raw secretValue already registered above.
+    }
+  }
+
+  return entries;
+}
+
+function assertLaunchSpecSafe(
+  launchSpec: ManagedCliLaunchSpec,
+  expectedBinaryPath: string,
+  secretValue: string
+): void {
+  if (
+    launchSpec.binary.length === 0 ||
+    hasControlCharacter(launchSpec.binary) ||
+    launchSpec.binary !== expectedBinaryPath
+  ) {
+    throw new HarnessError('INTERNAL_ERROR', 'runtime adapter returned an invalid or unexpected binary path', 500, false);
+  }
+
   let seenEndOfOptions = false;
   for (let i = 0; i < launchSpec.argv.length; i += 1) {
     const arg = launchSpec.argv[i]!;
@@ -199,14 +309,20 @@ function assertLaunchSpecSafe(launchSpec: ManagedCliLaunchSpec, secretValue: str
     }
     const eqIndex = arg.indexOf('=');
     const flagName = (eqIndex === -1 ? arg : arg.slice(0, eqIndex)).toLowerCase();
-    const inlineValue = eqIndex === -1 ? undefined : arg.slice(eqIndex + 1).toLowerCase();
+    const inlineValue = eqIndex === -1 ? undefined : arg.slice(eqIndex + 1);
 
     if (FORBIDDEN_UNSAFE_FLAGS.has(flagName) || flagName.startsWith('--dangerously-')) {
       throw new HarnessError('FORBIDDEN', `unsafe CLI flag "${flagName}" is forbidden by harness policy`, 403, false);
     }
+    if (flagName === '-c' || flagName === '--config') {
+      const configValue = inlineValue ?? launchSpec.argv[i + 1];
+      if (configValue && FORBIDDEN_CONFIG_OVERRIDE_PATTERN.test(configValue)) {
+        throw new HarnessError('FORBIDDEN', 'unsafe CLI config override is forbidden by harness policy', 403, false);
+      }
+    }
     const forbiddenValues = FORBIDDEN_FLAG_VALUES.get(flagName);
     if (forbiddenValues) {
-      const candidateValue = inlineValue ?? launchSpec.argv[i + 1]?.toLowerCase();
+      const candidateValue = (inlineValue ?? launchSpec.argv[i + 1])?.toLowerCase();
       if (candidateValue && forbiddenValues.has(candidateValue)) {
         throw new HarnessError(
           'FORBIDDEN',
@@ -224,8 +340,11 @@ function assertLaunchSpecSafe(launchSpec: ManagedCliLaunchSpec, secretValue: str
 
   if (launchSpec.extraEnv) {
     for (const [k, v] of Object.entries(launchSpec.extraEnv)) {
-      if (!ENV_VAR_NAME_PATTERN.test(k) || RESERVED_ENV_KEYS.has(k.toUpperCase())) {
+      if (!ENV_VAR_NAME_PATTERN.test(k) || isForbiddenEnvKey(k)) {
         throw new HarnessError('FORBIDDEN', `adapter extraEnv key "${k}" is not allowed`, 403, false);
+      }
+      if (v.includes('\0')) {
+        throw new HarnessError('INVALID_INPUT', 'adapter extraEnv values must not contain NUL bytes', 400, false);
       }
       if (secretValue.length > 0 && v.includes(secretValue)) {
         throw new HarnessError('INTERNAL_ERROR', 'runtime adapter attempted to place a credential in extraEnv', 500, false);
@@ -250,7 +369,7 @@ function buildMinimalEnv(
   env.TMPDIR = ephemeralHome;
   if (adapterEnv) {
     for (const [k, v] of Object.entries(adapterEnv)) {
-      if (RESERVED_ENV_KEYS.has(k.toUpperCase()) || Object.prototype.hasOwnProperty.call(authEnv, k)) {
+      if (isForbiddenEnvKey(k) || Object.prototype.hasOwnProperty.call(authEnv, k)) {
         throw new HarnessError('FORBIDDEN', `adapter extraEnv key "${k}" is reserved`, 403, false);
       }
       env[k] = v;
@@ -280,13 +399,15 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void
  * (#397, #748, ADR 0011).
  *
  * Security invariants enforced here (never delegated to prompts or CLI flags):
- * 1. Fails closed on incompatible CLI version before spawning.
+ * 1. Fails closed on incompatible CLI version or unhealthy runtime status before spawning.
  * 2. Fails closed on `network-none` workspaces (`NETWORK_PROFILE_INCOMPATIBLE`).
- * 3. Rejects unsafe `--dangerously-*` / `--yolo` / bypass permission flags in launch specs.
+ * 3. Rejects unsafe `--dangerously-*` / `--yolo` / `--no-sandbox` / bypass flags and forbidden env overrides.
  * 4. Resolves scoped encrypted credentials per run and writes any file-based credential (`0600`)
  *    into an ephemeral `0700` home directory always wiped in `finally`.
- * 5. Redacts resolved credentials and extra secrets from stdout, stderr, and parsed events.
- * 6. Enforces timeout, `maxOutputBytes`, AbortSignal cancellation, and process-group termination.
+ * 5. Redacts resolved credentials (including nested JSON fields and JSON-escaped forms) and extra
+ *    secrets from stdout, stderr, nativeSessionId, and parsed events.
+ * 6. Enforces timeout, `maxOutputBytes`, AbortSignal cancellation, subscriber error isolation, and
+ *    process-group termination.
  */
 export class ManagedCliExecutionController {
   private readonly activeCounts = new Map<RuntimeId, number>();
@@ -304,6 +425,18 @@ export class ManagedCliExecutionController {
     if (request.prompt.trim().length === 0 || request.prompt.includes('\0')) {
       throw new HarnessError('INVALID_INPUT', 'prompt must be non-empty and contain no NUL bytes', 400, false);
     }
+    if (request.cwd.trim().length === 0 || hasControlCharacter(request.cwd)) {
+      throw new HarnessError('INVALID_INPUT', 'cwd must be non-empty and contain no control characters', 400, false);
+    }
+    if (
+      request.maxTurns !== undefined &&
+      (!Number.isInteger(request.maxTurns) || request.maxTurns < 1 || request.maxTurns > MAX_TURNS_CAP)
+    ) {
+      throw new HarnessError('INVALID_INPUT', `maxTurns must be an integer between 1 and ${MAX_TURNS_CAP}`, 400, false);
+    }
+    if (request.effort !== undefined && !ALLOWED_EFFORTS.has(request.effort)) {
+      throw new HarnessError('INVALID_INPUT', 'effort must be one of low, medium, high', 400, false);
+    }
     validateSafeOptionValue('model', request.model);
     validateSafeOptionValue('resumeSessionId', request.resumeSessionId);
 
@@ -313,10 +446,14 @@ export class ManagedCliExecutionController {
     }
 
     const descriptor = await this.registry.describe(request.runtimeId);
-    if (!descriptor.health.compatible || !descriptor.health.installedVersion) {
+    if (
+      (descriptor.health.status !== 'ready' && descriptor.health.status !== 'degraded') ||
+      !descriptor.health.compatible ||
+      !descriptor.health.installedVersion
+    ) {
       throw new HarnessError(
         'CONFLICT',
-        descriptor.health.reason ?? `runtime "${request.runtimeId}" is not installed or version-compatible`,
+        descriptor.health.reason ?? `runtime "${request.runtimeId}" is not ready or version-compatible`,
         409,
         false
       );
@@ -368,7 +505,7 @@ export class ManagedCliExecutionController {
         false
       );
     }
-    if (!ENV_VAR_NAME_PATTERN.test(authInjection.envVar) || RESERVED_ENV_KEYS.has(authInjection.envVar.toUpperCase())) {
+    if (!ENV_VAR_NAME_PATTERN.test(authInjection.envVar) || isForbiddenEnvKey(authInjection.envVar)) {
       throw new HarnessError('INTERNAL_ERROR', 'runtime adapter returned an invalid or reserved auth env var', 500, false);
     }
     if (
@@ -385,18 +522,34 @@ export class ManagedCliExecutionController {
       cwd: request.cwd,
       permissionPreset: request.permissionPreset,
       model: request.model,
+      effort: request.effort,
       resumeSessionId: request.resumeSessionId,
       maxTurns: request.maxTurns,
       timeoutMs
     });
 
     // Infrastructure guardrail: never permit unsafe auto-approve flags, reserved env overrides, or credential leaks.
-    assertLaunchSpecSafe(launchSpec, resolvedCredential.secretValue);
+    assertLaunchSpecSafe(launchSpec, adapter.binaryPath, resolvedCredential.secretValue);
 
-    const redactor = new SecretSnapshotRedactor({
-      ...(request.extraSecretsToRedact ?? {}),
-      [`RUNTIME_CREDENTIAL_${request.runtimeId.toUpperCase().replaceAll('-', '_')}`]: resolvedCredential.secretValue
-    });
+    // Check pre-aborted signal BEFORE touching disk or writing any 0600 credential file.
+    if (request.signal?.aborted) {
+      return {
+        runtimeId: request.runtimeId,
+        installedVersion: descriptor.health.installedVersion,
+        status: 'CANCELLED',
+        exitCode: null,
+        nativeSessionId: null,
+        usage: null,
+        events: [],
+        stderr: '',
+        outputBytes: 0,
+        ephemeralHomeDir: ''
+      };
+    }
+
+    const redactor = new SecretSnapshotRedactor(
+      collectSecretRedactionEntries(request.runtimeId, resolvedCredential.secretValue, request.extraSecretsToRedact)
+    );
 
     const ephemeralHome = await mkdtemp(join(tmpdir(), 'ch-cli-home-'));
     let activeIncremented = false;
@@ -483,6 +636,8 @@ export class ManagedCliExecutionController {
 
       const stdoutRedactor = params.redactor.createStream();
       const stderrRedactor = params.redactor.createStream();
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
       const events: NormalizedCliEvent[] = [];
       const stderrParts: string[] = [];
       let stdoutLineBuffer = '';
@@ -495,7 +650,8 @@ export class ManagedCliExecutionController {
       let killTimer: NodeJS.Timeout | undefined;
 
       const terminate = (reason: 'CANCELLED' | 'TIMED_OUT' | 'LIMIT_EXCEEDED') => {
-        if (forcedStatus === null) forcedStatus = reason;
+        if (forcedStatus !== null) return;
+        forcedStatus = reason;
         killProcessGroup(child.pid, 'SIGTERM');
         if (!killTimer) {
           killTimer = setTimeout(() => killProcessGroup(child.pid, 'SIGKILL'), KILL_GRACE_MS);
@@ -519,9 +675,13 @@ export class ManagedCliExecutionController {
           return;
         }
         if (!parsed) return;
+        const sanitizedNativeSessionId = parsed.nativeSessionId !== undefined
+          ? params.redactor.sanitizeString(parsed.nativeSessionId)
+          : undefined;
         const sanitizedEvent: NormalizedCliEvent = {
           ...parsed,
           payload: params.redactor.sanitizeObject(parsed.payload),
+          ...(sanitizedNativeSessionId !== undefined ? { nativeSessionId: sanitizedNativeSessionId } : {}),
           ...(parsed.responseText !== undefined ? { responseText: params.redactor.sanitizeString(parsed.responseText) } : {})
         };
         if (sanitizedEvent.nativeSessionId) nativeSessionId = sanitizedEvent.nativeSessionId;
@@ -530,10 +690,17 @@ export class ManagedCliExecutionController {
         if (events.length < DEFAULT_MAX_EVENTS) {
           events.push(sanitizedEvent);
         }
-        params.onEvent?.(sanitizedEvent);
+        if (params.onEvent) {
+          try {
+            params.onEvent(sanitizedEvent);
+          } catch {
+            // Isolate observer failures so a misbehaving subscriber cannot crash or leak the run.
+          }
+        }
       };
 
       const accountBytes = (chunk: Buffer): boolean => {
+        if (forcedStatus !== null) return false;
         outputBytes += chunk.length;
         if (outputBytes > params.maxOutputBytes) {
           terminate('LIMIT_EXCEEDED');
@@ -544,7 +711,7 @@ export class ManagedCliExecutionController {
 
       child.stdout.on('data', (chunk: Buffer) => {
         if (!accountBytes(chunk)) return;
-        const safeText = stdoutRedactor.processChunk(chunk).toString('utf8');
+        const safeText = stdoutDecoder.write(stdoutRedactor.processChunk(chunk));
         stdoutLineBuffer += safeText;
         let newlineIdx = stdoutLineBuffer.indexOf('\n');
         while (newlineIdx !== -1) {
@@ -557,7 +724,7 @@ export class ManagedCliExecutionController {
 
       child.stderr.on('data', (chunk: Buffer) => {
         if (!accountBytes(chunk)) return;
-        const safeText = stderrRedactor.processChunk(chunk).toString('utf8');
+        const safeText = stderrDecoder.write(stderrRedactor.processChunk(chunk));
         if (safeText.length > 0) stderrParts.push(safeText);
       });
 
@@ -586,12 +753,12 @@ export class ManagedCliExecutionController {
         if (settled) return;
         settled = true;
         cleanupTimers();
-        const trailingStdout = stdoutRedactor.flush().toString('utf8');
+        const trailingStdout = stdoutDecoder.write(stdoutRedactor.flush()) + stdoutDecoder.end();
         if (trailingStdout) stdoutLineBuffer += trailingStdout;
         if (stdoutLineBuffer.trim().length > 0 && forcedStatus !== 'LIMIT_EXCEEDED') {
           consumeLine(stdoutLineBuffer);
         }
-        const trailingStderr = stderrRedactor.flush().toString('utf8');
+        const trailingStderr = stderrDecoder.write(stderrRedactor.flush()) + stderrDecoder.end();
         if (trailingStderr) stderrParts.push(trailingStderr);
 
         let finalStatus: ManagedCliRunResult['status'];
