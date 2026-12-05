@@ -69,7 +69,8 @@ describe('AgentResultPanel (#681 Scope B)', () => {
     expect(outcomeBadgeProps('FAILED', true).tone).toBe('danger');
     expect(outcomeBadgeProps('UNKNOWN_EFFECTS', true).tone).toBe('danger');
     expect(outcomeBadgeProps(null, false).tone).toBe('info');
-    expect(outcomeBadgeProps(null, true, true).tone).toBe('neutral');
+    expect(outcomeBadgeProps(null, true, true)).toEqual({ status: 'COMPACTED', tone: 'neutral', label: 'Evidence compacted' });
+    expect(outcomeBadgeProps(null, true)).toEqual({ status: 'UNAVAILABLE', tone: 'neutral', label: 'Outcome unavailable' });
   });
 
   it('renders terminal UNVERIFIED verdict with effect-ledger counts vs reads', async () => {

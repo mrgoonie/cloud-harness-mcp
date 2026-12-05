@@ -557,3 +557,52 @@ describe('agentVerdict', () => {
     }
   });
 });
+
+describe('agent_status resultAvailable advertisement (#681)', () => {
+  it('emits resultAvailable: true on live and compacted agent_status only when AGENT_AUTONOMY_ENABLED is on', async () => {
+    const enabledCtx = setup({ autonomyEnabled: true });
+    const enabledAgentId = await spawnRunning(enabledCtx, 'status-autonomy-on');
+    const liveOn = await enabledCtx.manager.dispatch(enabledCtx.record.ownerId, enabledCtx.record, 'agent_status', {
+      workspaceId: enabledCtx.record.id,
+      agentId: enabledAgentId
+    });
+    expect(liveOn.ok).toBe(true);
+    const parsedLiveOn = AgentStatusDataSchema.parse(liveOn.data);
+    expect(parsedLiveOn.resultAvailable).toBe(true);
+
+    // Finish and compact the agent, and confirm compacted status still advertises resultAvailable: true.
+    await finish(enabledCtx, 0, enabledAgentId, 'SUCCEEDED');
+    enabledCtx.store.updateFenced(enabledCtx.record.id, enabledCtx.record.generation, ['ACTIVE'], { status: 'CLOSED' });
+    expect(enabledCtx.repository.compactClosedWorkspace(enabledCtx.record.ownerId, enabledCtx.record.id, enabledCtx.record.generation, Date.now() + 2_000)).toBe(1);
+    const compactedOn = await enabledCtx.manager.dispatch(enabledCtx.record.ownerId, enabledCtx.record, 'agent_status', {
+      workspaceId: enabledCtx.record.id,
+      agentId: enabledAgentId
+    });
+    expect(compactedOn.ok).toBe(true);
+    const parsedCompactedOn = AgentStatusDataSchema.parse(compactedOn.data);
+    expect('compacted' in parsedCompactedOn && parsedCompactedOn.compacted).toBe(true);
+    expect(parsedCompactedOn.resultAvailable).toBe(true);
+
+    // When AGENT_AUTONOMY_ENABLED is off, resultAvailable MUST be omitted on both live and compacted status.
+    const disabledCtx = setup({ autonomyEnabled: false });
+    const disabledAgentId = await spawnRunning(disabledCtx, 'status-autonomy-off');
+    const liveOff = await disabledCtx.manager.dispatch(disabledCtx.record.ownerId, disabledCtx.record, 'agent_status', {
+      workspaceId: disabledCtx.record.id,
+      agentId: disabledAgentId
+    });
+    expect(liveOff.ok).toBe(true);
+    const parsedLiveOff = AgentStatusDataSchema.parse(liveOff.data);
+    expect(parsedLiveOff.resultAvailable).toBeUndefined();
+
+    await finish(disabledCtx, 0, disabledAgentId, 'SUCCEEDED');
+    disabledCtx.store.updateFenced(disabledCtx.record.id, disabledCtx.record.generation, ['ACTIVE'], { status: 'CLOSED' });
+    expect(disabledCtx.repository.compactClosedWorkspace(disabledCtx.record.ownerId, disabledCtx.record.id, disabledCtx.record.generation, Date.now() + 2_000)).toBe(1);
+    const compactedOff = await disabledCtx.manager.dispatch(disabledCtx.record.ownerId, disabledCtx.record, 'agent_status', {
+      workspaceId: disabledCtx.record.id,
+      agentId: disabledAgentId
+    });
+    expect(compactedOff.ok).toBe(true);
+    const parsedCompactedOff = AgentStatusDataSchema.parse(compactedOff.data);
+    expect(parsedCompactedOff.resultAvailable).toBeUndefined();
+  });
+});

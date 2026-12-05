@@ -962,6 +962,7 @@ Ported since the last audit and confirmed with tests:
 | Open workspace and skill library fixes (#638, #639, #660) | `features/workspaces/open-workspace-model.ts`, `features/skills/` | `e2e/complex-pages.spec.ts` (key per intent, set generation), `e2e/skills.spec.ts` |
 | Files partial window (#550) and binary read (#579) | `features/workspace-cockpit/files-model.ts`, `tabs/files-tab.tsx` | `files-tab.test.tsx`; browser cases tracked in [#706](https://github.com/bestagentkits/cloud-harness-mcp/issues/706). Classic guards the same in `dashboard-render.js` (`dashboard-multi-repository.test.ts`) |
 | Repository-targeted skill and hook runs, run result, retained model operations (#575 items) | `tabs/automation-tab.tsx`, `automation-model.ts`, `models-wizard-state.ts` | `automation-tab.test.tsx`, `cockpit-models.test.ts`, `models-wizard-state.test.ts` |
+| Agent runtime settings (`/dashboard/settings/agent-runtimes`, `GET /api/v1/agent-runtimes`) and structured Agent Result panel (`GET /api/v1/agents/:agentId/result`) (#681) | `routes/settings_.agent-runtimes.tsx`, `features/agent-runtimes/`, `features/agents/agent-result-panel.tsx` | `runtime-model.test.ts`, `agent-runtimes-page.test.tsx`, `agent-result-panel.test.tsx`, `dashboard-agent-result.test.ts`, `agent-result.test.ts` |
 
 Open Classic-only work is the section 12.5 table. Findings outside Classic
 parity:
@@ -971,7 +972,7 @@ parity:
 | Neither shell lets the open-workspace wizard request a lifetime (`workspace_open` accepts one up to the ceiling) | add to React only; not a cutover blocker | [#704](https://github.com/bestagentkits/cloud-harness-mcp/issues/704) |
 | React profile id `pattern` has an unescaped `-`, ignored under the `v` flag (the JavaScript check still refuses bad ids) | fix | [#705](https://github.com/bestagentkits/cloud-harness-mcp/issues/705) |
 | No Playwright case for partial or binary file reads | add | [#706](https://github.com/bestagentkits/cloud-harness-mcp/issues/706) |
-| Agent runtime settings (#681), event subscriptions and decision-plane status (#494), artifact restore (#512), agent spawn (#393) | not Classic gaps: Classic has no UI either; stay with their issues | as listed |
+| Event subscriptions and decision-plane status (#494), artifact restore (#512), agent spawn (#393) | not Classic gaps: Classic has no UI either; stay with their issues | as listed |
 
 Server-produced Dashboard links (`SERVER_DEEP_LINKS` in
 `classic-parity.test.ts`): runner notifications link to agents, approvals,

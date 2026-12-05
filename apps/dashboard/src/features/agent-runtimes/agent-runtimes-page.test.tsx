@@ -77,7 +77,7 @@ const SYNTHETIC_CLI_RUNTIME: RuntimeDescriptor = {
     attemptRecoverable: false,
     streamingEvents: true,
     structuredJsonOutput: true,
-    steering: { support: 'unsupported', reason: 'single-turn headless CLI' },
+    steering: { support: 'experimental', reason: 'requires preview flag' },
     followUp: { support: 'supported' },
     cancellation: { support: 'supported' },
     nativeToolExecution: true,
@@ -94,6 +94,21 @@ const SYNTHETIC_CLI_RUNTIME: RuntimeDescriptor = {
       support: 'supported',
       headlessEligible: true,
       hostedProductionAllowed: true
+    },
+    {
+      method: 'cloud_adc',
+      billingClass: 'enterprise',
+      support: 'supported',
+      headlessEligible: true,
+      hostedProductionAllowed: true,
+      reason: 'Headless enterprise ADC file'
+    },
+    {
+      method: 'cloud_adc',
+      billingClass: 'unknown',
+      support: 'unknown',
+      headlessEligible: false,
+      hostedProductionAllowed: false
     },
     {
       method: 'cli_interactive_login',
@@ -149,10 +164,14 @@ describe('AgentRuntimesPage (#681 Scope A)', () => {
     expect(piCard).toHaveTextContent('Requires network-none');
     expect(piCard).toHaveTextContent('Full brokered trace');
     expect(piCard).toHaveTextContent('Provenance verified');
+    expect(piCard).toHaveTextContent('Attempt recovery');
 
     const cliCard = screen.getByRole('region', { name: 'Synthetic 4th CLI' });
     expect(cliCard).toHaveTextContent('Requires vendor egress');
     expect(cliCard).toHaveTextContent('Partial trace coverage');
+    expect(cliCard).toHaveTextContent('Experimental — requires preview flag');
+    expect(cliCard).toHaveTextContent('Enterprise');
+    expect(cliCard).toHaveTextContent('Unknown');
     expect(cliCard).toHaveTextContent('Interactive browser login is not supported in remote headless mode.');
     expect(cliCard.querySelector('a[href="https://vendor.example.com/cli/headless"]')).not.toBeNull();
 

@@ -48,7 +48,8 @@ const NEXT_ACTION_LABEL: Record<AgentNextAction, string> = {
 
 export function outcomeBadgeProps(outcome: AgentOutcome | null, ready: boolean, compacted?: true): { status: string; tone: StatusTone; label: string } {
   if (!ready) return { status: 'RUNNING', tone: 'info', label: 'In progress' };
-  if (compacted || outcome === null) return { status: 'COMPACTED', tone: 'neutral', label: 'Evidence compacted' };
+  if (compacted === true) return { status: 'COMPACTED', tone: 'neutral', label: 'Evidence compacted' };
+  if (outcome === null) return { status: 'UNAVAILABLE', tone: 'neutral', label: 'Outcome unavailable' };
   return { status: outcome, tone: OUTCOME_TONE[outcome], label: OUTCOME_LABEL[outcome] };
 }
 
@@ -105,9 +106,11 @@ export function AgentResultPanel({
   const badge = outcomeBadgeProps(result.outcome, result.ready, result.compacted);
   const summaryNote = !result.ready
     ? 'This agent is still running. A runner verdict will be recorded once execution settles.'
-    : result.compacted || result.outcome === null
+    : result.compacted === true
       ? 'This agent was compacted and its effect ledger was purged, so no verdict is inferred from its status.'
-      : OUTCOME_DESCRIPTION[result.outcome];
+      : result.outcome === null
+        ? 'No runner verdict was recorded for this run.'
+        : OUTCOME_DESCRIPTION[result.outcome];
 
   const effects = result.evidence?.effects ?? null;
 

@@ -68,16 +68,26 @@ function makeRuntime(overrides: Partial<RuntimeDescriptor> = {}): RuntimeDescrip
 }
 
 describe('runtime-model capability helpers (#681 Scope A)', () => {
-  it('derives network boundary, trace coverage, version summary, and auth labels from descriptor fields', () => {
+  it('derives network boundary, trace coverage, version summary, and all contract auth/control enums from descriptor fields', () => {
     const pi = makeRuntime();
     expect(runtimeCategoryLabel(pi.category)).toBe('Built-in');
     expect(runtimeHealthBadge(pi.health.status)).toEqual({ tone: 'success', label: 'Ready' });
     expect(runtimeNetworkSummary(pi.capabilities).label).toBe('Requires network-none');
     expect(runtimeTraceSummary(pi.capabilities).label).toBe('Full brokered trace');
     expect(runtimeVersionSummary(pi)).toBe('0.85.1 (supported 0.85.1–0.85.1)');
-    expect(authBillingLabel('cloud_iam')).toBe('Cloud IAM / ADC');
+    expect(authBillingLabel('api_billed')).toBe('API billed');
+    expect(authBillingLabel('subscription')).toBe('Subscription');
+    expect(authBillingLabel('enterprise')).toBe('Enterprise');
+    expect(authBillingLabel('unknown')).toBe('Unknown');
+    expect(authSupportBadge('supported')).toEqual({ tone: 'success', label: 'Supported' });
     expect(authSupportBadge('requires_authorization')).toEqual({ tone: 'warning', label: 'Requires opt-in' });
+    expect(authSupportBadge('experimental')).toEqual({ tone: 'warning', label: 'Experimental' });
+    expect(authSupportBadge('unsupported')).toEqual({ tone: 'neutral', label: 'Unsupported' });
+    expect(authSupportBadge('unknown')).toEqual({ tone: 'neutral', label: 'Unknown' });
     expect(controlSupportLabel({ support: 'unsupported', reason: 'single turn' })).toBe('Unsupported — single turn');
+    expect(controlSupportLabel({ support: 'experimental', reason: 'preview flag' })).toBe('Experimental — preview flag');
+    expect(controlSupportLabel({ support: 'requires_authorization' })).toBe('Requires opt-in');
+    expect(controlSupportLabel({ support: 'unknown' })).toBe('Unknown');
 
     const managed = makeRuntime({
       runtimeId: 'synthetic-cli',
@@ -96,6 +106,12 @@ describe('runtime-model capability helpers (#681 Scope A)', () => {
     expect(runtimeNetworkSummary(managed.capabilities).tone).toBe('warning');
     expect(runtimeTraceSummary(managed.capabilities).tone).toBe('warning');
     expect(runtimeVersionSummary(managed)).toBe('Not installed (supported 1.0.0–1.9.9)');
+
+    const maxOnly = makeRuntime({
+      versionPolicy: { ...pi.versionPolicy, minCliVersion: null, maxCliVersion: '2.0.0', resolvedVersion: '1.8.0' },
+      health: { ...pi.health, installedVersion: '1.8.0' }
+    });
+    expect(runtimeVersionSummary(maxOnly)).toBe('1.8.0 (max 2.0.0)');
   });
 
   it('rejects non-HTTPS documentation URLs and sorts default + ready runtimes first', () => {

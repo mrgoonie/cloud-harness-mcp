@@ -146,6 +146,7 @@ function RuntimeDescriptorCard({ descriptor }: { descriptor: RuntimeDescriptor }
         { label: 'Session persistence', value: descriptor.capabilities.sessionPersisted ? 'Persisted' : 'Ephemeral' },
         { label: 'Session continuation', value: descriptor.capabilities.sessionContinuable ? 'Supported' : 'Unsupported' },
         { label: 'Durable run resume', value: descriptor.capabilities.runResumable ? 'Supported' : 'Unsupported' },
+        { label: 'Attempt recovery', value: descriptor.capabilities.attemptRecoverable ? 'Supported' : 'Unsupported' },
         { label: 'Steering', value: controlSupportLabel(descriptor.capabilities.steering) },
         { label: 'Follow-up', value: controlSupportLabel(descriptor.capabilities.followUp) },
         { label: 'Cancellation', value: controlSupportLabel(descriptor.capabilities.cancellation) },
@@ -172,10 +173,10 @@ function RuntimeDescriptorCard({ descriptor }: { descriptor: RuntimeDescriptor }
               </tr>
             </thead>
             <tbody>
-              {descriptor.authMethods.map((auth) => {
+              {descriptor.authMethods.map((auth, index) => {
                 const badge = authSupportBadge(auth.support);
                 return (
-                  <tr key={auth.method} className="border-b last:border-b-0">
+                  <tr key={`${auth.method}:${auth.billingClass}:${index}`} className="border-b last:border-b-0">
                     <td className="px-3 py-2 font-mono text-xs">{authMethodLabel(auth.method)}</td>
                     <td className="px-3 py-2">{authBillingLabel(auth.billingClass)}</td>
                     <td className="px-3 py-2">

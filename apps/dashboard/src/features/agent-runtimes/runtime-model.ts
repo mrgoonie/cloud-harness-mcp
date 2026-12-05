@@ -17,23 +17,26 @@ export type RuntimeHealthStatus =
   | 'auth_required'
   | 'unavailable';
 
-export type RuntimeAuthSupport =
+export type RuntimeCapabilitySupport =
   | 'supported'
+  | 'unsupported'
   | 'requires_authorization'
   | 'experimental'
-  | 'unsupported';
+  | 'unknown';
 
-export type RuntimeBillingClass = 'api_billed' | 'subscription' | 'cloud_iam' | 'local';
+export type RuntimeAuthSupport = RuntimeCapabilitySupport;
+
+export type RuntimeBillingClass = 'api_billed' | 'subscription' | 'enterprise' | 'unknown';
 
 export type RuntimeControlCapability = {
-  support: 'supported' | 'best_effort' | 'unsupported';
+  support: RuntimeCapabilitySupport;
   reason?: string | undefined;
 };
 
 export type RuntimeAuthCapability = {
   method: string;
   billingClass: RuntimeBillingClass;
-  support: RuntimeAuthSupport;
+  support: RuntimeCapabilitySupport;
   headlessEligible: boolean;
   hostedProductionAllowed: boolean;
   reason?: string | undefined;
@@ -174,46 +177,46 @@ export function runtimeVersionSummary(descriptor: RuntimeDescriptor): string {
     ? ` (supported ${versionPolicy.minCliVersion}–${versionPolicy.maxCliVersion})`
     : versionPolicy.minCliVersion
       ? ` (min ${versionPolicy.minCliVersion})`
-      : '';
+      : versionPolicy.maxCliVersion
+        ? ` (max ${versionPolicy.maxCliVersion})`
+        : '';
   if (!installed) return `Not installed${bounds}`;
   return `${installed}${bounds}`;
 }
 
-export function controlSupportLabel(control: RuntimeControlCapability): string {
-  const base = control.support === 'supported'
-    ? 'Supported'
-    : control.support === 'best_effort'
-      ? 'Best effort'
-      : 'Unsupported';
-  return control.reason ? `${base} — ${control.reason}` : base;
-}
-
-const AUTH_SUPPORT_TONE: Record<RuntimeAuthSupport, StatusTone> = {
+const CAPABILITY_SUPPORT_TONE: Record<RuntimeCapabilitySupport, StatusTone> = {
   supported: 'success',
   requires_authorization: 'warning',
   experimental: 'warning',
-  unsupported: 'neutral'
+  unsupported: 'neutral',
+  unknown: 'neutral'
 };
 
-const AUTH_SUPPORT_LABEL: Record<RuntimeAuthSupport, string> = {
+const CAPABILITY_SUPPORT_LABEL: Record<RuntimeCapabilitySupport, string> = {
   supported: 'Supported',
   requires_authorization: 'Requires opt-in',
   experimental: 'Experimental',
-  unsupported: 'Unsupported'
+  unsupported: 'Unsupported',
+  unknown: 'Unknown'
 };
 
-export function authSupportBadge(support: RuntimeAuthSupport): { tone: StatusTone; label: string } {
+export function controlSupportLabel(control: RuntimeControlCapability): string {
+  const base = CAPABILITY_SUPPORT_LABEL[control.support] ?? control.support;
+  return control.reason ? `${base} — ${control.reason}` : base;
+}
+
+export function authSupportBadge(support: RuntimeCapabilitySupport): { tone: StatusTone; label: string } {
   return {
-    tone: AUTH_SUPPORT_TONE[support] ?? 'neutral',
-    label: AUTH_SUPPORT_LABEL[support] ?? support
+    tone: CAPABILITY_SUPPORT_TONE[support] ?? 'neutral',
+    label: CAPABILITY_SUPPORT_LABEL[support] ?? support
   };
 }
 
 const BILLING_LABELS: Record<RuntimeBillingClass, string> = {
   api_billed: 'API billed',
   subscription: 'Subscription',
-  cloud_iam: 'Cloud IAM / ADC',
-  local: 'Local'
+  enterprise: 'Enterprise',
+  unknown: 'Unknown'
 };
 
 export function authBillingLabel(billingClass: RuntimeBillingClass): string {

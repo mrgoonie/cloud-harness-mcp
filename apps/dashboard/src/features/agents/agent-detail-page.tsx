@@ -46,8 +46,8 @@ export function AgentDetailPage({ agentId, workspaceId }: { agentId: string; wor
   const invalidate = useCallback(() => Promise.all([
     queryClient.invalidateQueries({ queryKey: agentDetailQuery(agentId, workspaceId).queryKey }),
     queryClient.invalidateQueries({ queryKey: agentLogKey(agentId, workspaceId) }),
-    ...(resultEnabled ? [queryClient.invalidateQueries({ queryKey: agentResultQuery(agentId, workspaceId).queryKey })] : [])
-  ]), [agentId, queryClient, resultEnabled, workspaceId]);
+    ...(resultEnabled ? [queryClient.invalidateQueries({ queryKey: agentResultQuery(agentId, scope).queryKey })] : [])
+  ]), [agentId, queryClient, resultEnabled, scope, workspaceId]);
 
   // The agent just reached a terminal state while followed: read the log tail once more so
   // the last events are not left behind when the poll stops.
@@ -55,10 +55,10 @@ export function AgentDetailPage({ agentId, workspaceId }: { agentId: string; wor
   useEffect(() => {
     if (wasLive.current && !live && follow) {
       void queryClient.invalidateQueries({ queryKey: agentLogKey(agentId, workspaceId) });
-      if (resultEnabled) void queryClient.invalidateQueries({ queryKey: agentResultQuery(agentId, workspaceId).queryKey });
+      if (resultEnabled) void queryClient.invalidateQueries({ queryKey: agentResultQuery(agentId, scope).queryKey });
     }
     wasLive.current = live;
-  }, [agentId, follow, live, queryClient, resultEnabled, workspaceId]);
+  }, [agentId, follow, live, queryClient, resultEnabled, scope, workspaceId]);
 
   if (detail.error instanceof ApiError && detail.error.status === 404 && !agent) {
     return (
@@ -75,20 +75,21 @@ export function AgentDetailPage({ agentId, workspaceId }: { agentId: string; wor
     <AsyncStatus query={detail} label="agent">
       {(body: AgentDetailEnvelope) => {
         const current = body.data;
+        const resolvedScope = workspaceId ?? current.workspaceId;
         return (
           <div className="grid gap-(--stack-gap) animate-in fade-in-0 duration-(--motion-base)">
             <AgentOverview agent={current} />
-            <AgentResultPanel agentId={agentId} workspaceId={workspaceId} enabled={current.resultAvailable === true} live={live} follow={follow} />
+            <AgentResultPanel agentId={agentId} workspaceId={resolvedScope} enabled={current.resultAvailable === true} live={live} follow={follow} />
             <AgentUsage agent={current} />
             <AgentLogs logs={logs} live={live} follow={follow} onFollowChange={setFollow} />
             <Section title="Messages" id="agent-messages" description={isControllableAgent(current.status) ? 'Send the running agent a steering message or queue a follow-up.' : undefined}>
               {isControllableAgent(current.status)
-                ? <AgentMessageForm agentId={agentId} workspaceId={scope} invalidate={invalidate} />
+                ? <AgentMessageForm agentId={agentId} workspaceId={resolvedScope} invalidate={invalidate} />
                 : <p className="text-sm text-muted-foreground">This agent is not running, so it cannot receive messages.</p>}
             </Section>
             {isControllableAgent(current.status) ? (
               <Section title="Control" id="agent-control" description="Stop this agent and every agent it spawned.">
-                <AgentCancelControl agentId={agentId} workspaceId={scope} invalidate={invalidate} />
+                <AgentCancelControl agentId={agentId} workspaceId={resolvedScope} invalidate={invalidate} />
               </Section>
             ) : null}
           </div>
@@ -112,6 +113,7 @@ function AgentOverview({ agent }: { agent: Agent }) {
             : 'Not reported'
         },
         { label: 'Profile', value: agent.profileId ?? 'Not reported' },
+        ...(agent.runtime ? [{ label: 'Runtime', value: agent.runtime, mono: true }] : []),
         {
           label: 'Parent',
           mono: Boolean(agent.parentAgentId),
