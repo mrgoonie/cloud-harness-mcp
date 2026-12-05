@@ -6,4 +6,6 @@ export * from './managed-runtime-installer.js';
 export * from './runtime-credential-store.js';
 export * from './managed-manifests.js';
 export * from './managed-cli-runner.js';
+export * from './account-store.js';
+export * from './account-admission.js';
 export * from './adapters/index.js';

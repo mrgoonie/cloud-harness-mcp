@@ -117,10 +117,17 @@ export const ModelCatalogPriceRefSchema = z.object({
 }).strict();
 export type ModelCatalogPriceRef = z.infer<typeof ModelCatalogPriceRefSchema>;
 
+const OptionalAccountPoolIdSchema = z
+  .string()
+  .regex(/^pool_[A-Za-z0-9_-]{8,64}$/u, 'invalid runtime account pool identifier')
+  .nullable()
+  .optional();
+
 export const AgentModelProfileInputSchema = z.object({
   profileId: ModelProfileIdSchema,
   displayName: z.string().trim().min(1).max(100),
   credentialId: ModelCredentialIdSchema,
+  accountPoolId: OptionalAccountPoolIdSchema,
   model: z.string().trim().min(1).max(100),
   apiMode: AgentModelApiModeSchema,
   customUpstreamUrl: z.string().url().max(1024).optional(),
@@ -137,6 +144,7 @@ export type AgentModelProfileInput = z.infer<typeof AgentModelProfileInputSchema
 export const AgentModelProfileUpdateInputSchema = z.object({
   displayName: z.string().trim().min(1).max(100).optional(),
   credentialId: ModelCredentialIdSchema.optional(),
+  accountPoolId: OptionalAccountPoolIdSchema,
   model: z.string().trim().min(1).max(100).optional(),
   apiMode: AgentModelApiModeSchema.optional(),
   customUpstreamUrl: z.string().url().max(1024).optional(),
@@ -154,6 +162,7 @@ export const AgentModelProfileRevisionSchema = z.object({
   profileId: ModelProfileIdSchema,
   principalId: z.string(),
   credentialId: ModelCredentialIdSchema,
+  accountPoolId: OptionalAccountPoolIdSchema,
   model: z.string(),
   apiMode: AgentModelApiModeSchema,
   downstreamPath: z.string(),
@@ -213,6 +222,7 @@ export const AgentModelProfileMetadataSchema = z.object({
   principalId: z.string(),
   displayName: z.string(),
   credentialId: ModelCredentialIdSchema,
+  accountPoolId: OptionalAccountPoolIdSchema,
   desiredRevisionId: ModelRevisionIdSchema.nullable(),
   activeRevisionId: ModelRevisionIdSchema.nullable(),
   generation: z.number().int().positive(),
@@ -270,6 +280,7 @@ export type ModelProfileValidationIssue = z.infer<typeof ModelProfileValidationI
 // timestamps are assigned only by the real save.
 export const ModelProfileValidatedRevisionSchema = z.object({
   credentialId: ModelCredentialIdSchema,
+  accountPoolId: OptionalAccountPoolIdSchema,
   provider: ModelProviderKindSchema,
   model: z.string(),
   apiMode: AgentModelApiModeSchema,

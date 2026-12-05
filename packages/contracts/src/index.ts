@@ -35,6 +35,7 @@ export * from './agent-traces-api.js';
 export * from './agent-events-api.js';
 export * from './agent-runtimes-api.js';
 export * from './managed-runtimes-api.js';
+export * from './runtime-accounts-api.js';
 export * from './agent-checkpoints-api.js';
 export * from './coding-actions.js';
 export * from './notifications-api.js';

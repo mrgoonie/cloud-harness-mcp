@@ -269,13 +269,16 @@ describe('RuntimeRegistry and Pi facades (#416)', () => {
     const sharedCoreFiles = [
       'packages/contracts/src/agent-runtimes-api.ts',
       'packages/contracts/src/managed-runtimes-api.ts',
+      'packages/contracts/src/runtime-accounts-api.ts',
       'apps/runner/src/agent-runtimes/index.ts',
       'apps/runner/src/agent-runtimes/ports.ts',
       'apps/runner/src/agent-runtimes/runtime-registry.ts',
       'apps/runner/src/agent-runtimes/command-broker.ts',
       'apps/runner/src/agent-runtimes/managed-runtime-installer.ts',
       'apps/runner/src/agent-runtimes/runtime-credential-store.ts',
-      'apps/runner/src/agent-runtimes/managed-cli-runner.ts'
+      'apps/runner/src/agent-runtimes/managed-cli-runner.ts',
+      'apps/runner/src/agent-runtimes/account-store.ts',
+      'apps/runner/src/agent-runtimes/account-admission.ts'
     ];
     const forbiddenLiteral = /['"`](?:claude|claude-code|codex|codex-cli|antigravity|antigravity-cli|agy)['"`]/i;
 
