@@ -14,8 +14,16 @@ import { WorkspaceIdSchema } from './identifiers.js';
  * Read schemas intentionally contain NO secret value fields (write-only credentials).
  */
 const instant = z.iso.datetime({ offset: true });
-const semver = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/, 'invalid semantic version');
+const stableSemver = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+$/, 'expected stable MAJOR.MINOR.PATCH version');
+const pinnedPackageSpec = z.string()
+  .regex(/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@[0-9]+\.[0-9]+\.[0-9]+$/, 'packageSpec must be a pinned <name>@<MAJOR.MINOR.PATCH> specifier')
+  .max(200);
 const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/u, 'expected lowercase 64-character SHA-256 hex digest');
+const safeSecretValue = z.string()
+  .min(1)
+  .max(16_384)
+  .refine((value) => value.trim().length > 0, 'secretValue must not be blank')
+  .refine((value) => !value.includes('\0'), 'secretValue must not contain NUL bytes');
 
 export const RuntimeCredentialIdSchema = z.string()
   .regex(/^rcred_[A-Za-z0-9_-]{20,80}$/, 'invalid runtime credential identifier');
@@ -36,11 +44,11 @@ export const ManagedRuntimeInstallSourceSchema = z.enum([
 export const ManagedRuntimeArtifactManifestSchema = z.object({
   runtimeId: RuntimeIdSchema,
   adapterApiVersion: z.literal(CODING_RUNTIME_ADAPTER_API_VERSION),
-  version: semver,
+  version: stableSemver,
   platform: ManagedRuntimePlatformSchema,
   installSource: ManagedRuntimeInstallSourceSchema,
-  /** Curated exact package/release specifier (never an unpinned tag or arbitrary URL). */
-  packageSpec: z.string().min(1).max(200),
+  /** Curated exact pinned package/release specifier (never an unpinned tag, shell expression, or arbitrary URL). */
+  packageSpec: pinnedPackageSpec,
   /** Expected SHA-256 digest when upstream publishes checksums; null requires provenanceVerified: false. */
   sha256: sha256Hex.nullable(),
   provenanceVerified: z.boolean(),
@@ -52,6 +60,13 @@ export const ManagedRuntimeArtifactManifestSchema = z.object({
       code: 'custom',
       path: ['provenanceVerified'],
       message: 'provenanceVerified cannot be true when sha256 is null'
+    });
+  }
+  if (!value.packageSpec.endsWith(`@${value.version}`)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['packageSpec'],
+      message: `packageSpec must pin the exact manifest version @${value.version}`
     });
   }
 });
@@ -68,9 +83,9 @@ export const ManagedRuntimeInstallStateSchema = z.enum([
 export const ManagedRuntimeInstallRecordSchema = z.object({
   runtimeId: RuntimeIdSchema,
   state: ManagedRuntimeInstallStateSchema,
-  desiredVersion: semver.nullable(),
-  resolvedVersion: semver.nullable(),
-  lastKnownGoodVersion: semver.nullable(),
+  desiredVersion: stableSemver.nullable(),
+  resolvedVersion: stableSemver.nullable(),
+  lastKnownGoodVersion: stableSemver.nullable(),
   digest: sha256Hex.nullable(),
   provenanceVerified: z.boolean(),
   installSource: ManagedRuntimeInstallSourceSchema.nullable(),
@@ -102,7 +117,7 @@ export const RuntimeCredentialMetadataSchema = z.object({
   activeVersion: z.number().int().positive(),
   generation: z.number().int().positive(),
   /** Optional explicit workspace allowlist; null means scoped to principal with explicit run selection. */
-  allowedWorkspaceIds: z.array(WorkspaceIdSchema).max(64).nullable(),
+  allowedWorkspaceIds: z.array(WorkspaceIdSchema).min(1).max(64).nullable(),
   expiresAt: instant.nullable(),
   lastVerifiedAt: instant.nullable(),
   createdAt: instant,
@@ -113,8 +128,8 @@ export const RuntimeCredentialCreateInputSchema = z.object({
   runtimeId: RuntimeIdSchema,
   authMethod: RuntimeAuthMethodKindSchema,
   label: z.string().trim().min(1).max(80),
-  secretValue: z.string().min(1).max(16_384),
-  allowedWorkspaceIds: z.array(WorkspaceIdSchema).max(64)
+  secretValue: safeSecretValue,
+  allowedWorkspaceIds: z.array(WorkspaceIdSchema).min(1).max(64)
     .refine((ids) => new Set(ids).size === ids.length, 'allowedWorkspaceIds must be unique')
     .nullable()
     .optional(),
@@ -124,7 +139,7 @@ export const RuntimeCredentialCreateInputSchema = z.object({
 export const RuntimeCredentialRotateInputSchema = z.object({
   credentialId: RuntimeCredentialIdSchema,
   expectedGeneration: z.number().int().positive(),
-  secretValue: z.string().min(1).max(16_384),
+  secretValue: safeSecretValue,
   expiresAt: instant.nullable().optional()
 }).strict();
 

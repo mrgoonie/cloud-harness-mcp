@@ -8,6 +8,7 @@ import {
   RuntimeCredentialRevokeInputSchema,
   RuntimeCredentialRotateInputSchema,
   RuntimeIdSchema,
+  WorkspaceIdSchema,
   type RuntimeAuthCapability,
   type RuntimeAuthMethodKind,
   type RuntimeAuthState,
@@ -92,14 +93,17 @@ function parseWorkspaceAllowlist(json: string | null): string[] | null {
   return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : null;
 }
 
-function toMetadata(row: CredentialRow): RuntimeCredentialMetadata {
+function toMetadata(row: CredentialRow, now: number): RuntimeCredentialMetadata {
+  const effectiveStatus: RuntimeAuthState = row.status === 'connected' && row.expires_at !== null && row.expires_at <= now
+    ? 'expired'
+    : row.status;
   return RuntimeCredentialMetadataSchema.parse({
     credentialId: row.id,
     runtimeId: row.runtime_id,
     authMethod: row.auth_method,
     billingClass: row.billing_class,
     label: row.label,
-    status: row.status,
+    status: effectiveStatus,
     activeVersion: row.active_version,
     generation: row.generation,
     allowedWorkspaceIds: parseWorkspaceAllowlist(row.allowed_workspace_ids_json),
@@ -108,6 +112,72 @@ function toMetadata(row: CredentialRow): RuntimeCredentialMetadata {
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString()
   });
+}
+
+/**
+ * Re-encrypts every `runtime_credential_versions` row still sealed under an older key version.
+ * Called by `rekeySecrets` (`apps/runner/src/secret-rekey.ts`) and `RuntimeCredentialStore.rekeyAll()`.
+ * Runs atomically inside `BEGIN IMMEDIATE` and guards updates with `AND key_version = ?`.
+ */
+export function rekeyRuntimeCredentialsInDatabase(
+  database: DatabaseSync,
+  keyring: SecretKeyring,
+  signal?: AbortSignal
+): number {
+  const tableExists = database.prepare(
+    "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'runtime_credential_versions'"
+  ).get() as { present?: number } | undefined;
+  if (!tableExists?.present) return 0;
+
+  let rekeyed = 0;
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = database.prepare(`
+      SELECT principal_id, credential_id, version, key_version, nonce, ciphertext, auth_tag
+      FROM runtime_credential_versions
+      WHERE key_version != ?
+    `).all(keyring.activeVersion) as VersionEnvelopeRow[];
+
+    const update = database.prepare(`
+      UPDATE runtime_credential_versions
+      SET key_version = ?, nonce = ?, ciphertext = ?, auth_tag = ?
+      WHERE principal_id = ? AND credential_id = ? AND version = ? AND key_version = ?
+    `);
+
+    for (const row of rows) {
+      if (signal?.aborted) break;
+      const next = keyring.reencrypt(
+        {
+          keyVersion: row.key_version,
+          nonce: Buffer.from(row.nonce, 'hex'),
+          ciphertext: Buffer.from(row.ciphertext, 'hex'),
+          authTag: Buffer.from(row.auth_tag, 'hex')
+        },
+        {
+          principalId: row.principal_id,
+          environmentId: RUNTIME_CREDENTIAL_CONTEXT,
+          name: row.credential_id,
+          version: row.version
+        }
+      );
+      const changed = update.run(
+        next.keyVersion,
+        next.nonce.toString('hex'),
+        next.ciphertext.toString('hex'),
+        next.authTag.toString('hex'),
+        row.principal_id,
+        row.credential_id,
+        row.version,
+        row.key_version
+      );
+      rekeyed += Number(changed.changes);
+    }
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+  return rekeyed;
 }
 
 export type ResolvedRuntimeCredential = {
@@ -120,29 +190,42 @@ export type RuntimeAuthCapabilityLookup = (
   authMethod: RuntimeAuthMethodKind
 ) => RuntimeAuthCapability | undefined;
 
+export type RuntimeCredentialStoreOptions = {
+  hostedProduction?: boolean;
+  /**
+   * Explicit owner opt-in for `requires_authorization` self-hosted auth modes
+   * (entries formatted as `${runtimeId}:${authMethod}`). Still blocked when
+   * `hostedProduction` is true and `hostedProductionAllowed` is false.
+   */
+  authorizedAuthMethods?: ReadonlySet<string>;
+  now?: () => number;
+};
+
 /**
  * Principal-scoped, write-only encrypted credential store for managed coding CLI runtimes
  * (#397, #748, ADR 0011).
  *
  * - Encrypts secret material via `SecretKeyring` (AES-256-GCM) with domain-separated AAD
  *   `environmentId: 'runtime_credential'`.
- * - Never exposes raw credentials on `list()` / `get()`; `resolveForRun()` is runner-internal
- *   and enforces principal ownership, active status, expiry, workspace allowlist, and auth policy.
- * - Supports optimistic generation fencing (`expectedGeneration`), immediate revocation, and
- *   key rotation (`rekeyAll`).
+ * - Fails closed on `unsupported`, `unknown`, `experimental`, and un-opted-in
+ *   `requires_authorization` auth methods.
+ * - Erases superseded ciphertexts on rotation and all ciphertexts immediately on revocation.
+ * - Transactional `rotate()` / `revoke()` / `rekeyAll()` prevent TOCTOU races.
  */
 export class RuntimeCredentialStore {
   private readonly hostedProduction: boolean;
+  private readonly authorizedAuthMethods: ReadonlySet<string>;
   private readonly now: () => number;
 
   constructor(
     private readonly database: DatabaseSync,
     private readonly keyring: SecretKeyring,
     private readonly lookupAuthCapability: RuntimeAuthCapabilityLookup,
-    options?: { hostedProduction?: boolean; now?: () => number }
+    options?: RuntimeCredentialStoreOptions
   ) {
     initializeRuntimeCredentialSchema(database);
     this.hostedProduction = options?.hostedProduction ?? false;
+    this.authorizedAuthMethods = options?.authorizedAuthMethods ?? new Set<string>();
     this.now = options?.now ?? Date.now;
   }
 
@@ -152,14 +235,6 @@ export class RuntimeCredentialStore {
       throw new HarnessError(
         'NOT_SUPPORTED',
         `auth method "${authMethod}" is not declared by runtime "${runtimeId}"`,
-        400,
-        false
-      );
-    }
-    if (capability.support === 'unsupported') {
-      throw new HarnessError(
-        'NOT_SUPPORTED',
-        capability.reason ?? `auth method "${authMethod}" is unsupported for runtime "${runtimeId}"`,
         400,
         false
       );
@@ -180,7 +255,18 @@ export class RuntimeCredentialStore {
         false
       );
     }
-    return capability;
+    if (capability.support === 'supported') {
+      return capability;
+    }
+    if (capability.support === 'requires_authorization' && this.authorizedAuthMethods.has(`${runtimeId}:${authMethod}`)) {
+      return capability;
+    }
+    throw new HarnessError(
+      'NOT_SUPPORTED',
+      capability.reason ?? `auth method "${authMethod}" (${capability.support}) is disabled for runtime "${runtimeId}"`,
+      400,
+      false
+    );
   }
 
   private encryptValue(principalId: string, credentialId: string, version: number, value: string): EncryptedSecret {
@@ -264,7 +350,7 @@ export class RuntimeCredentialStore {
       this.database.exec('ROLLBACK');
       throw error;
     }
-    return toMetadata(this.requireRow(principalId, credentialId));
+    return toMetadata(this.requireRow(principalId, credentialId), now);
   }
 
   list(principalId: string, runtimeId?: string): RuntimeCredentialMetadata[] {
@@ -286,37 +372,39 @@ export class RuntimeCredentialStore {
           WHERE principal_id = ?
           ORDER BY created_at ASC, id ASC
         `).all(principalId)) as CredentialRow[];
-    return rows.map(toMetadata);
+    const now = this.now();
+    return rows.map((row) => toMetadata(row, now));
   }
 
   get(principalId: string, credentialId: string): RuntimeCredentialMetadata {
-    return toMetadata(this.requireRow(principalId, credentialId));
+    return toMetadata(this.requireRow(principalId, credentialId), this.now());
   }
 
   rotate(principalId: string, rawInput: unknown): RuntimeCredentialMetadata {
     const input = RuntimeCredentialRotateInputSchema.parse(rawInput);
-    const current = this.requireRow(principalId, input.credentialId);
-    if (current.generation !== input.expectedGeneration) {
-      throw new HarnessError('CONFLICT', 'runtime credential generation mismatch', 409, false);
-    }
-    if (current.status === 'revoked') {
-      throw new HarnessError('CONFLICT', 'revoked runtime credential cannot be rotated; create a new connection', 409, false);
-    }
-    this.assertAuthAllowed(current.runtime_id, current.auth_method);
-
     const now = this.now();
-    const expiresAt = input.expiresAt === undefined
-      ? current.expires_at
-      : (input.expiresAt === null ? null : Date.parse(input.expiresAt));
-    if (expiresAt !== null && expiresAt <= now) {
-      throw new HarnessError('INVALID_INPUT', 'expiresAt must be in the future', 400, false);
-    }
-
-    const nextVersion = current.active_version + 1;
-    const encrypted = this.encryptValue(principalId, current.id, nextVersion, input.secretValue);
 
     this.database.exec('BEGIN IMMEDIATE');
     try {
+      const current = this.requireRow(principalId, input.credentialId);
+      if (current.generation !== input.expectedGeneration) {
+        throw new HarnessError('CONFLICT', 'runtime credential generation mismatch', 409, false);
+      }
+      if (current.status === 'revoked') {
+        throw new HarnessError('CONFLICT', 'revoked runtime credential cannot be rotated; create a new connection', 409, false);
+      }
+      this.assertAuthAllowed(current.runtime_id, current.auth_method);
+
+      const expiresAt = input.expiresAt === undefined
+        ? current.expires_at
+        : (input.expiresAt === null ? null : Date.parse(input.expiresAt));
+      if (expiresAt !== null && expiresAt <= now) {
+        throw new HarnessError('INVALID_INPUT', 'expiresAt must be in the future', 400, false);
+      }
+
+      const nextVersion = current.active_version + 1;
+      const encrypted = this.encryptValue(principalId, current.id, nextVersion, input.secretValue);
+
       const updated = this.database.prepare(`
         UPDATE runtime_credentials
         SET active_version = ?, status = 'connected', generation = generation + 1,
@@ -327,23 +415,31 @@ export class RuntimeCredentialStore {
         throw new HarnessError('CONFLICT', 'runtime credential changed concurrently', 409, true);
       }
       this.insertVersion(principalId, current.id, nextVersion, encrypted, now);
+      // Erase superseded secret versions immediately so rotated-out material does not linger on disk.
+      this.database.prepare(
+        'DELETE FROM runtime_credential_versions WHERE principal_id = ? AND credential_id = ? AND version < ?'
+      ).run(principalId, current.id, nextVersion);
       this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
       throw error;
     }
-    return toMetadata(this.requireRow(principalId, current.id));
+    return toMetadata(this.requireRow(principalId, input.credentialId), now);
   }
 
   revoke(principalId: string, rawInput: unknown): RuntimeCredentialMetadata {
     const input = RuntimeCredentialRevokeInputSchema.parse(rawInput);
-    const current = this.requireRow(principalId, input.credentialId);
-    if (current.generation !== input.expectedGeneration) {
-      throw new HarnessError('CONFLICT', 'runtime credential generation mismatch', 409, false);
-    }
     const now = this.now();
+
     this.database.exec('BEGIN IMMEDIATE');
     try {
+      const current = this.requireRow(principalId, input.credentialId);
+      if (current.generation !== input.expectedGeneration) {
+        throw new HarnessError('CONFLICT', 'runtime credential generation mismatch', 409, false);
+      }
+      if (current.status === 'revoked') {
+        throw new HarnessError('CONFLICT', 'runtime credential is already revoked', 409, false);
+      }
       const updated = this.database.prepare(`
         UPDATE runtime_credentials
         SET status = 'revoked', generation = generation + 1, updated_at = ?
@@ -360,7 +456,7 @@ export class RuntimeCredentialStore {
       this.database.exec('ROLLBACK');
       throw error;
     }
-    return toMetadata(this.requireRow(principalId, current.id));
+    return toMetadata(this.requireRow(principalId, input.credentialId), now);
   }
 
   markVerified(principalId: string, credentialId: string): RuntimeCredentialMetadata {
@@ -374,13 +470,13 @@ export class RuntimeCredentialStore {
       SET last_verified_at = ?, updated_at = ?
       WHERE principal_id = ? AND id = ?
     `).run(now, now, principalId, current.id);
-    return toMetadata(this.requireRow(principalId, current.id));
+    return toMetadata(this.requireRow(principalId, current.id), now);
   }
 
   /**
    * Runner-internal scoped credential release for launching a single managed CLI attempt.
-   * Verifies principal ownership, runtime binding, live status, expiry, workspace allowlist,
-   * and current auth capability policy before decrypting.
+   * Verifies principal ownership, workspaceId validity, runtime binding, live status, expiry,
+   * workspace allowlist, and current auth capability policy before decrypting.
    */
   resolveForRun(input: {
     principalId: string;
@@ -388,6 +484,7 @@ export class RuntimeCredentialStore {
     runtimeId: RuntimeId;
     workspaceId: string;
   }): ResolvedRuntimeCredential {
+    const workspaceId = WorkspaceIdSchema.parse(input.workspaceId);
     const row = this.requireRow(input.principalId, input.credentialId);
     if (row.runtime_id !== input.runtimeId) {
       throw new HarnessError('FORBIDDEN', 'credential is bound to a different runtime', 403, false);
@@ -411,7 +508,7 @@ export class RuntimeCredentialStore {
     }
 
     const allowlist = parseWorkspaceAllowlist(row.allowed_workspace_ids_json);
-    if (allowlist !== null && !allowlist.includes(input.workspaceId)) {
+    if (allowlist !== null && !allowlist.includes(workspaceId)) {
       throw new HarnessError('FORBIDDEN', 'runtime credential is not authorized for this workspace', 403, false);
     }
 
@@ -439,56 +536,11 @@ export class RuntimeCredentialStore {
       }
     );
 
-    return { metadata: toMetadata(row), secretValue };
+    return { metadata: toMetadata(row, now), secretValue };
   }
 
   /** Re-encrypts all stored runtime credential envelopes under the keyring's active version (`secrets:rekey`). */
-  rekeyAll(): number {
-    const rows = this.database.prepare(`
-      SELECT principal_id, credential_id, version, key_version, nonce, ciphertext, auth_tag
-      FROM runtime_credential_versions
-    `).all() as VersionEnvelopeRow[];
-
-    let rekeyed = 0;
-    this.database.exec('BEGIN IMMEDIATE');
-    try {
-      const update = this.database.prepare(`
-        UPDATE runtime_credential_versions
-        SET key_version = ?, nonce = ?, ciphertext = ?, auth_tag = ?
-        WHERE principal_id = ? AND credential_id = ? AND version = ?
-      `);
-      for (const row of rows) {
-        if (row.key_version === this.keyring.activeVersion) continue;
-        const next = this.keyring.reencrypt(
-          {
-            keyVersion: row.key_version,
-            nonce: Buffer.from(row.nonce, 'hex'),
-            ciphertext: Buffer.from(row.ciphertext, 'hex'),
-            authTag: Buffer.from(row.auth_tag, 'hex')
-          },
-          {
-            principalId: row.principal_id,
-            environmentId: RUNTIME_CREDENTIAL_CONTEXT,
-            name: row.credential_id,
-            version: row.version
-          }
-        );
-        update.run(
-          next.keyVersion,
-          next.nonce.toString('hex'),
-          next.ciphertext.toString('hex'),
-          next.authTag.toString('hex'),
-          row.principal_id,
-          row.credential_id,
-          row.version
-        );
-        rekeyed += 1;
-      }
-      this.database.exec('COMMIT');
-    } catch (error) {
-      this.database.exec('ROLLBACK');
-      throw error;
-    }
-    return rekeyed;
+  rekeyAll(signal?: AbortSignal): number {
+    return rekeyRuntimeCredentialsInDatabase(this.database, this.keyring, signal);
   }
 }

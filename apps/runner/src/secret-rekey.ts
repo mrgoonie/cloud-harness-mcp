@@ -1,3 +1,4 @@
+import { rekeyRuntimeCredentialsInDatabase } from './agent-runtimes/runtime-credential-store.js';
 import { McpEventService } from './mcp-event-service.js';
 import type { MetadataStore } from './metadata-store.js';
 import type { SecretKeyring } from './secret-keyring.js';
@@ -9,6 +10,7 @@ export type SecretRekeyCounts = {
   oauthRecords: number;
   eventSubscriptions: number;
   githubUserAuthorizations: number;
+  runtimeCredentials: number;
 };
 
 /**
@@ -31,5 +33,6 @@ export async function rekeySecrets(
     keyring
   }).reencrypt(signal);
   const githubUserAuthorizations = metadata.githubUserAuthorizations.reencrypt(signal);
-  return { secretVersions, snapshots, oauthRecords, eventSubscriptions, githubUserAuthorizations };
+  const runtimeCredentials = rekeyRuntimeCredentialsInDatabase(state.database, keyring, signal);
+  return { secretVersions, snapshots, oauthRecords, eventSubscriptions, githubUserAuthorizations, runtimeCredentials };
 }

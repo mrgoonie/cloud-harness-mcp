@@ -7,7 +7,7 @@ import {
 } from '../src/index.js';
 
 describe('managed-runtimes-api contracts (#397, #748)', () => {
-  it('enforces provenanceVerified=true requires a valid 64-hex sha256 digest and HTTPS officialDocsUrl', () => {
+  it('enforces pinned stable semver, matching packageSpec, sha256 provenance, and HTTPS officialDocsUrl', () => {
     const valid = ManagedRuntimeArtifactManifestSchema.parse({
       runtimeId: 'claude-code',
       adapterApiVersion: CODING_RUNTIME_ADAPTER_API_VERSION,
@@ -34,9 +34,15 @@ describe('managed-runtimes-api contracts (#397, #748)', () => {
       ...valid,
       officialDocsUrl: 'http://code.claude.com/docs/en/overview'
     }).success).toBe(false);
+
+    // Reject pre-release version, unpinned @latest, URL packageSpec, or version mismatch.
+    expect(ManagedRuntimeArtifactManifestSchema.safeParse({ ...valid, version: '2.1.261-beta.1' }).success).toBe(false);
+    expect(ManagedRuntimeArtifactManifestSchema.safeParse({ ...valid, packageSpec: '@anthropic-ai/claude-code@latest' }).success).toBe(false);
+    expect(ManagedRuntimeArtifactManifestSchema.safeParse({ ...valid, packageSpec: 'https://evil.test/install.sh' }).success).toBe(false);
+    expect(ManagedRuntimeArtifactManifestSchema.safeParse({ ...valid, packageSpec: '@anthropic-ai/claude-code@2.1.260' }).success).toBe(false);
   });
 
-  it('rejects secretValue on write-only RuntimeCredentialMetadataSchema and validates unique workspace allowlists', () => {
+  it('rejects secretValue on write-only metadata and rejects blank/NUL secrets and empty/duplicate workspace allowlists', () => {
     const meta = RuntimeCredentialMetadataSchema.parse({
       credentialId: 'rcred_0123456789abcdef01234567',
       runtimeId: 'codex-cli',
@@ -60,13 +66,32 @@ describe('managed-runtimes-api contracts (#397, #748)', () => {
       secretValue: 'sk-leaked'
     }).success).toBe(false);
 
-    // Duplicate workspace IDs rejected on create.
+    // Empty non-null allowlist, duplicate IDs, blank-only secrets, and NUL bytes rejected on create.
+    expect(RuntimeCredentialCreateInputSchema.safeParse({
+      runtimeId: 'codex-cli',
+      authMethod: 'api_key',
+      label: 'Key',
+      secretValue: 'sk-test-value',
+      allowedWorkspaceIds: []
+    }).success).toBe(false);
     expect(RuntimeCredentialCreateInputSchema.safeParse({
       runtimeId: 'codex-cli',
       authMethod: 'api_key',
       label: 'Key',
       secretValue: 'sk-test-value',
       allowedWorkspaceIds: ['ws_0123456789abcdef01234567', 'ws_0123456789abcdef01234567']
+    }).success).toBe(false);
+    expect(RuntimeCredentialCreateInputSchema.safeParse({
+      runtimeId: 'codex-cli',
+      authMethod: 'api_key',
+      label: 'Key',
+      secretValue: '   \t\n  '
+    }).success).toBe(false);
+    expect(RuntimeCredentialCreateInputSchema.safeParse({
+      runtimeId: 'codex-cli',
+      authMethod: 'api_key',
+      label: 'Key',
+      secretValue: 'sk-has\0nul'
     }).success).toBe(false);
   });
 });

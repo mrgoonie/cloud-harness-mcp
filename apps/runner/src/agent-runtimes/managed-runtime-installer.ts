@@ -36,7 +36,7 @@ export function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
 
 /**
  * Checks whether `installedVersion` satisfies inclusive `[minVersion, maxVersion]` bounds.
- * Fails closed on null, malformed, pre-release, or out-of-range versions.
+ * Fails closed on null, malformed, pre-release, invalid/inverted bounds, or out-of-range versions.
  */
 export function checkSemverCompatibility(
   installedVersion: string | null,
@@ -47,11 +47,26 @@ export function checkSemverCompatibility(
   if (!parsed) {
     return { compatible: false, reason: 'installed version is missing or not a supported stable semver release' };
   }
-  const min = parseStrictSemver(minVersion);
+  let min: ParsedSemver | null = null;
+  if (minVersion !== null) {
+    min = parseStrictSemver(minVersion);
+    if (!min) {
+      return { compatible: false, reason: 'configured minimum CLI version bound is invalid; failing closed' };
+    }
+  }
+  let max: ParsedSemver | null = null;
+  if (maxVersion !== null) {
+    max = parseStrictSemver(maxVersion);
+    if (!max) {
+      return { compatible: false, reason: 'configured maximum CLI version bound is invalid; failing closed' };
+    }
+  }
+  if (min && max && compareSemver(min, max) > 0) {
+    return { compatible: false, reason: 'configured CLI version bounds are inverted; failing closed' };
+  }
   if (min && compareSemver(parsed, min) < 0) {
     return { compatible: false, reason: `installed version ${installedVersion} is below minimum supported ${minVersion}` };
   }
-  const max = parseStrictSemver(maxVersion);
   if (max && compareSemver(parsed, max) > 0) {
     return { compatible: false, reason: `installed version ${installedVersion} exceeds maximum supported ${maxVersion}` };
   }
@@ -133,9 +148,10 @@ export type ManagedRuntimeVersionBounds = {
  *
  * Security & operational invariants:
  * - Only installs artifacts registered in the trusted curated manifest list (never arbitrary URLs/scripts).
- * - Rejects versions outside the adapter's pinned semver range (fail-closed).
+ * - Rejects versions outside the adapter's pinned semver range and rejects resolvedVersion !== manifest.version.
  * - Refuses in-place upgrade or rollback while active sessions exist for that runtime (`CONFLICT`).
- * - Verifies SHA-256 digest when declared and preserves `lastKnownGoodVersion` on failed upgrades.
+ * - Verifies SHA-256 digest when declared, recovers to `'failed'` on executor throw, and preserves
+ *   `lastKnownGoodVersion` across failed upgrades and rollbacks.
  */
 export class ManagedRuntimePackageManager {
   private readonly manifests = new Map<string, ManagedRuntimeArtifactManifest>();
@@ -165,12 +181,26 @@ export class ManagedRuntimePackageManager {
 
   setVersionBounds(runtimeId: string, bounds: ManagedRuntimeVersionBounds): void {
     const id = RuntimeIdSchema.parse(runtimeId);
+    const min = bounds.minCliVersion === null ? null : parseStrictSemver(bounds.minCliVersion);
+    if (bounds.minCliVersion !== null && !min) {
+      throw new HarnessError('INVALID_INPUT', 'minCliVersion must be a valid stable MAJOR.MINOR.PATCH version', 400, false);
+    }
+    const max = bounds.maxCliVersion === null ? null : parseStrictSemver(bounds.maxCliVersion);
+    if (bounds.maxCliVersion !== null && !max) {
+      throw new HarnessError('INVALID_INPUT', 'maxCliVersion must be a valid stable MAJOR.MINOR.PATCH version', 400, false);
+    }
+    if (min && max && compareSemver(min, max) > 0) {
+      throw new HarnessError('INVALID_INPUT', 'minCliVersion must not exceed maxCliVersion', 400, false);
+    }
     this.bounds.set(id, bounds);
   }
 
   registerArtifact(raw: ManagedRuntimeArtifactManifest): void {
     const manifest = ManagedRuntimeArtifactManifestSchema.parse(raw);
     const key = `${manifest.runtimeId}|${manifest.platform}|${manifest.version}`;
+    if (this.manifests.has(key)) {
+      throw new HarnessError('CONFLICT', `artifact manifest for ${manifest.runtimeId}@${manifest.version} (${manifest.platform}) is already registered`, 409, false);
+    }
     this.manifests.set(key, manifest);
   }
 
@@ -221,12 +251,42 @@ export class ManagedRuntimePackageManager {
     platform: ManagedRuntimePlatform;
     version: string;
   }): Promise<ManagedRuntimeInstallRecord> {
+    return await this.runInstall(input, { isRollback: false });
+  }
+
+  async rollback(input: {
+    runtimeId: string;
+    platform: ManagedRuntimePlatform;
+  }): Promise<ManagedRuntimeInstallRecord> {
+    const runtimeId = RuntimeIdSchema.parse(input.runtimeId);
+    const current = this.getRecord(runtimeId);
+    if (!current || !current.lastKnownGoodVersion) {
+      throw new HarnessError('NOT_FOUND', `no last known good version is recorded for runtime "${runtimeId}"`, 404, false);
+    }
+    if (this.activeSessionCount(runtimeId) > 0) {
+      throw new HarnessError(
+        'CONFLICT',
+        `cannot roll back runtime "${runtimeId}" while active sessions are running`,
+        409,
+        true
+      );
+    }
+    return await this.runInstall(
+      { runtimeId, platform: input.platform, version: current.lastKnownGoodVersion },
+      { isRollback: true, pinnedLastKnownGood: current.lastKnownGoodVersion }
+    );
+  }
+
+  private async runInstall(
+    input: { runtimeId: string; platform: ManagedRuntimePlatform; version: string },
+    mode: { isRollback: boolean; pinnedLastKnownGood?: string }
+  ): Promise<ManagedRuntimeInstallRecord> {
     const runtimeId = RuntimeIdSchema.parse(input.runtimeId);
     const manifest = this.findArtifact(runtimeId, input.platform, input.version);
     if (!manifest) {
       throw new HarnessError(
         'NOT_FOUND',
-        `no curated artifact manifest is approved for runtime "${runtimeId}" version "${input.version}" on "${input.platform}"`,
+        `no curated artifact manifest is approved for runtime "${runtimeId}" on "${input.platform}"`,
         404,
         false
       );
@@ -243,7 +303,7 @@ export class ManagedRuntimePackageManager {
     if (this.activeSessionCount(runtimeId) > 0) {
       throw new HarnessError(
         'CONFLICT',
-        `cannot install or upgrade runtime "${runtimeId}" while active sessions are running`,
+        `cannot ${mode.isRollback ? 'roll back' : 'install or upgrade'} runtime "${runtimeId}" while active sessions are running`,
         409,
         true
       );
@@ -256,8 +316,10 @@ export class ManagedRuntimePackageManager {
     this.inFlight.add(runtimeId);
     const existing = this.getRecord(runtimeId);
     const previousResolved = existing?.resolvedVersion ?? null;
-    const previousLastKnownGood = existing?.lastKnownGoodVersion ?? previousResolved;
-    const startingState: ManagedRuntimeInstallState = previousResolved ? 'updating' : 'installing';
+    const previousLastKnownGood = mode.pinnedLastKnownGood ?? existing?.lastKnownGoodVersion ?? previousResolved;
+    const startingState: ManagedRuntimeInstallState = mode.isRollback
+      ? 'rollback_pending'
+      : (previousResolved ? 'updating' : 'installing');
     const startTs = this.now();
 
     this.upsertRow({
@@ -276,25 +338,27 @@ export class ManagedRuntimePackageManager {
     });
 
     try {
-      const result = await this.executor.install(manifest);
+      let result: ManagedRuntimeInstallExecutorResult;
+      try {
+        result = await this.executor.install(manifest);
+      } catch {
+        const failTs = this.now();
+        const safeReason = 'managed runtime installer encountered an unexpected failure';
+        this.recordFailure(runtimeId, manifest, existing, previousResolved, previousLastKnownGood, safeReason, failTs);
+        throw new HarnessError('UNAVAILABLE', safeReason, 503, true);
+      }
+
       const endTs = this.now();
       if (!result.ok) {
-        const sanitizedError = result.error.slice(0, 500);
-        this.upsertRow({
-          runtime_id: runtimeId,
-          state: 'failed',
-          desired_version: manifest.version,
-          resolved_version: previousResolved,
-          last_known_good_version: previousLastKnownGood,
-          digest: existing?.digest ?? null,
-          provenance_verified: existing?.provenanceVerified ? 1 : 0,
-          install_source: existing?.installSource ?? manifest.installSource,
-          installed_at: existing?.installedAt ? Date.parse(existing.installedAt) : null,
-          last_verified_at: existing?.lastVerifiedAt ? Date.parse(existing.lastVerifiedAt) : null,
-          last_error: sanitizedError,
-          updated_at: endTs
-        });
-        throw new HarnessError('UNAVAILABLE', `managed runtime installation failed: ${sanitizedError}`, 503, true);
+        const safeReason = 'managed runtime installation failed';
+        this.recordFailure(runtimeId, manifest, existing, previousResolved, previousLastKnownGood, safeReason, endTs);
+        throw new HarnessError('UNAVAILABLE', safeReason, 503, true);
+      }
+
+      if (!parseStrictSemver(result.resolvedVersion) || result.resolvedVersion !== manifest.version) {
+        const reason = `resolved version does not match pinned manifest version ${manifest.version}`;
+        this.recordFailure(runtimeId, manifest, existing, previousResolved, previousLastKnownGood, reason, endTs);
+        throw new HarnessError('CONFLICT', reason, 409, false);
       }
 
       if (bound) {
@@ -311,9 +375,12 @@ export class ManagedRuntimePackageManager {
         throw new HarnessError('CONFLICT', reason, 409, false);
       }
 
-      const nextLastKnownGood = previousResolved && previousResolved !== result.resolvedVersion
-        ? previousResolved
-        : (previousLastKnownGood ?? result.resolvedVersion);
+      // On rollback, preserve the restored known-good version rather than recording the broken version as lastKnownGood.
+      const nextLastKnownGood = mode.isRollback
+        ? result.resolvedVersion
+        : (previousResolved && previousResolved !== result.resolvedVersion
+            ? previousResolved
+            : (previousLastKnownGood ?? result.resolvedVersion));
 
       this.upsertRow({
         runtime_id: runtimeId,
@@ -334,30 +401,6 @@ export class ManagedRuntimePackageManager {
     } finally {
       this.inFlight.delete(runtimeId);
     }
-  }
-
-  async rollback(input: {
-    runtimeId: string;
-    platform: ManagedRuntimePlatform;
-  }): Promise<ManagedRuntimeInstallRecord> {
-    const runtimeId = RuntimeIdSchema.parse(input.runtimeId);
-    const current = this.getRecord(runtimeId);
-    if (!current || !current.lastKnownGoodVersion) {
-      throw new HarnessError('NOT_FOUND', `no last known good version is recorded for runtime "${runtimeId}"`, 404, false);
-    }
-    if (this.activeSessionCount(runtimeId) > 0) {
-      throw new HarnessError(
-        'CONFLICT',
-        `cannot roll back runtime "${runtimeId}" while active sessions are running`,
-        409,
-        true
-      );
-    }
-    return await this.installOrUpgrade({
-      runtimeId,
-      platform: input.platform,
-      version: current.lastKnownGoodVersion
-    });
   }
 
   private recordFailure(
